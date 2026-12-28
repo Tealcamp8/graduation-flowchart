@@ -11,11 +11,12 @@ interface SummaryPanelProps {
   state: PlanState;
   evaluation: PlanEvaluation;
   dispatch: (action: PlanAction) => void;
+  onSmartFill: (requirementIds?: string[]) => void;
 }
 
 const SECTION_ORDER: Section[] = ["lided", "major", "minor", "support"];
 
-export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps) {
+export function SummaryPanel({ state, evaluation, dispatch, onSmartFill }: SummaryPanelProps) {
   const degreeResults = evaluation.requirements.filter((r) => r.def.section !== "support");
   const degreeMet = degreeResults.filter((r) => r.satisfied).length;
   const hiddenCount = hiddenSlotCount(state);
@@ -146,6 +147,21 @@ export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps)
           </span>
         </summary>
         <div className="audit-body">
+          <div className="audit-toolbar">
+            <span className="audit-toolbar-text">
+              Smart fill picks valid classes using credits, target term, prerequisites and summer setting.
+            </span>
+            <button
+              type="button"
+              className="btn btn-small btn-primary"
+              onClick={() => onSmartFill()}
+              disabled={unmet.length === 0 && openBoxes === 0}
+              title="Smart fill every unmet requirement and open choice box"
+            >
+              <CheckIcon size={13} /> Smart fill requirements
+              {unmet.length > 0 ? ` (${unmet.length})` : openBoxes > 0 ? ` (${openBoxes})` : ""}
+            </button>
+          </div>
           {SECTION_ORDER.map((section) => {
             const rows = requirements.filter((r) => r.def.section === section);
             if (rows.length === 0) return null;
@@ -186,6 +202,16 @@ export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps)
                           )}
                           {!res.satisfied && <p className="req-desc">{res.def.description}</p>}
                         </div>
+                        {!res.satisfied && (
+                          <button
+                            type="button"
+                            className="btn btn-small btn-ghost req-fill-btn"
+                            onClick={() => onSmartFill([res.def.id])}
+                            title={`Smart fill the ${res.def.label} requirement with valid classes`}
+                          >
+                            Smart fill
+                          </button>
+                        )}
                       </li>
                     );
                   })}

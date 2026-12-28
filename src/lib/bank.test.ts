@@ -10,7 +10,7 @@ import {
 } from "./bank";
 import { buildPlaced } from "./coverage";
 import { AUDIT, SLOT_BY_ID } from "./curriculum";
-import { createDefaultState, planReducer } from "./state";
+import { createDefaultState, planReducer, scheduledFutureCount } from "./state";
 import type { PlanAction } from "./state";
 import { evaluatePlan } from "./validate";
 
@@ -217,6 +217,61 @@ describe("future class bank", () => {
     ]);
     expect(hiddenResult.unfilledRequirements).toEqual([]);
     expect(evaluatePlan(hiddenResult.state).feasible).toBe(true);
+  });
+
+  test("delete future classes clears scheduled slots and extras but keeps bank, inputs and taken history", () => {
+    const state = apply(
+      { type: "setInputs", patch: { maxCredits: 18, includeSummer: true } },
+      { type: "addExtra", code: "CS 2531", term: "F2028" },
+      { type: "addToBank", code: "EE 3151" },
+      { type: "clearSlot", slotId: "le-oral" },
+      { type: "hideSlot", slotId: "le-oral" },
+    );
+    expect(scheduledFutureCount(state)).toBeGreaterThan(0);
+    const cleared = planReducer(state, { type: "deleteFutureCourses" });
+    expect(scheduledFutureCount(cleared)).toBe(0);
+    expect(cleared.extras).toEqual([]);
+    expect(Object.values(cleared.slots).every((slot) => slot.course === null)).toBe(true);
+    expect(cleared.bank).toEqual(["EE 3151"]);
+    expect(cleared.inputs.maxCredits).toBe(18);
+    expect(cleared.inputs.includeSummer).toBe(true);
+    expect(cleared.slots["le-oral"].hidden).toBe(true);
+    expect(planReducer(cleared, { type: "deleteFutureCourses" })).toBe(cleared);
+  });
+
+  test("smart fill after deleting future classes rebuilds a feasible plan from the requirements", () => {
+    const state = apply({ type: "deleteFutureCourses" });
+    const result = smartFillRequirements(state);
+    expect(result.placements.length).toBeGreaterThan(0);
+    expect(result.unfilledRequirements).toEqual([]);
+    expect(result.skipped).toEqual([]);
+    const evaluation = evaluatePlan(result.state);
+    expect(evaluation.feasible).toBe(true);
+    expect(evaluation.openBoxes).toBe(0);
+    expect(evaluation.unmet).toEqual([]);
+  });
+
+  test("smart fill can target one requirement from the requirement checklist", () => {
+    const cleared = apply({ type: "deleteFutureCourses" });
+    const ethics = smartFillRequirements(cleared, [], ["ethics"]);
+    expect(ethics.placements).toEqual([
+      { code: "PHIL 3242", term: "F2030", slotLabel: "Ethics", kind: "slot" },
+    ]);
+    expect(ethics.unfilledRequirements).toEqual([]);
+    expect(evaluatePlan(ethics.state).requirements.find((r) => r.def.id === "ethics")?.satisfied).toBe(true);
+    expect(evaluatePlan(ethics.state).openBoxes).toBe(30);
+
+    const unmetTotal = smartFillRequirements(cleared, [], ["humanities"]);
+    expect(unmetTotal.placements).toHaveLength(1);
+    expect(unmetTotal.unfilledRequirements).toEqual([]);
+    expect(
+      evaluatePlan(unmetTotal.state).requirements.find((r) => r.def.id === "humanities")?.satisfied,
+    ).toBe(true);
+
+    const kd = smartFillRequirements(cleared, [], ["kdTotal"]);
+    expect(kd.placements.length).toBeGreaterThan(0);
+    expect(kd.unfilledRequirements).toEqual([]);
+    expect(evaluatePlan(kd.state).requirements.find((r) => r.def.id === "kdTotal")?.satisfied).toBe(true);
   });
 
   test("suggestions come from open boxes and skip taken, planned and banked courses", () => {

@@ -6,10 +6,12 @@ import {
   courseInfo,
   courseRequirementTags,
   creditsOf,
+  numberLevel,
   slotAllowedCodes,
+  subjectOf,
   unionPools,
 } from "./curriculum";
-import type { SlotDef } from "./curriculum";
+import type { RequirementDef, SlotDef } from "./curriculum";
 import { buildPlaced, evaluateRequirements } from "./coverage";
 import type { PlacedIndex } from "./coverage";
 import { PREREQS } from "./prereqs";
@@ -359,7 +361,43 @@ function openSlotFailureReason(state: PlanState, def: SlotDef, terms: string[]):
  * own term when it fits, then the earliest valid term. Credit caps, target
  * term, catalog offerings, prerequisites and the summer setting are respected.
  */
-export function smartFillRequirements(state: PlanState, selectedCodes: string[] = []): AutoPlaceResult {
+const EE_EXTRA_POOLS = ["MELE-CPE:0", "MELE-CPE:1", "MELE-CPE:2"];
+const MINOR_EXTRA_POOLS = ["NCOREARTM:0", "NELE1ARTM:0", "NELE2ARTM:0", "NRES-ARTM:0"];
+const KD_EXTRA_POOLS = [
+  "FINEARTS2:0",
+  "FINEARTS2:1",
+  "HUMAN:0",
+  "SOCSCI:0",
+  "NATSCI2:0",
+  "NATSCILAB:0",
+];
+
+/** Courses that can add progress to a requirement when extra classes are needed. */
+function requirementAllowedCodes(def: RequirementDef): string[] {
+  switch (def.kind) {
+    case "pool": {
+      const codes = [...(def.poolKeys ? unionPools(def.poolKeys) : []), ...(def.codes ?? [])];
+      return [...new Set(codes)].filter(
+        (code) => !def.excludeSubjects?.includes(subjectOf(code)),
+      );
+    }
+    case "eeElectives":
+      return unionPools(EE_EXTRA_POOLS);
+    case "seniorDesign":
+      return ["EE 4899", "EE 4999", "EE 4951"];
+    case "minorUpper":
+      return unionPools(MINOR_EXTRA_POOLS).filter((code) => numberLevel(code) >= 3000);
+    case "kdTotal":
+      return unionPools(KD_EXTRA_POOLS);
+  }
+}
+
+export function smartFillRequirements(
+  state: PlanState,
+  selectedCodes: string[] = [],
+  requirementIds?: string[],
+): AutoPlaceResult {
+  const targetIds = requirementIds && requirementIds.length > 0 ? new Set(requirementIds) : null;
   const base = autoPlaceBank(state, selectedCodes);
   let next = base.state;
   const placements = [...base.placements];
@@ -367,7 +405,7 @@ export function smartFillRequirements(state: PlanState, selectedCodes: string[] 
   const terms = candidateTerms(state);
 
   for (let guard = 0; guard < SLOT_DEFS.length + 2; guard += 1) {
-    const slots = openSlots(next);
+    const slots = openSlots(next).filter((def) => !targetIds || targetIds.has(def.requirementId));
     if (slots.length === 0) break;
     const placed = buildPlaced(next);
     const unmetLabels = new Set(
@@ -432,29 +470,23 @@ export function smartFillRequirements(state: PlanState, selectedCodes: string[] 
     });
   }
 
-  // Fill remaining pool-requirement credit gaps with extra classes when the
-  // open boxes alone did not meet a credit minimum.
+  // Fill remaining requirement credit gaps with extra classes when the open
+  // boxes alone did not meet a credit minimum or the requirement has no box.
   const blockedLabels = new Set<string>();
   for (let guard = 0; guard < 14; guard += 1) {
-    const open = openSlots(next);
+    const open = openSlots(next).filter((def) => !targetIds || targetIds.has(def.requirementId));
     if (open.length > 0) break;
-    const unmet = evaluateRequirements(next).filter(
-      (r) => !r.satisfied && r.def.kind === "pool" && !blockedLabels.has(r.def.label),
+    const allUnmet = evaluateRequirements(next).filter((r) => !r.satisfied);
+    const unmet = allUnmet.filter(
+      (r) => !blockedLabels.has(r.def.label) && (!targetIds || targetIds.has(r.def.id)),
     );
     if (unmet.length === 0) break;
     const placed = buildPlaced(next);
-    const unmetLabels = new Set(
-      evaluateRequirements(next)
-        .filter((r) => !r.satisfied)
-        .map((r) => r.def.label),
-    );
+    const unmetLabels = new Set(allUnmet.map((r) => r.def.label));
     let placedExtra = false;
     for (const result of unmet) {
       const def = result.def;
-      const allowed = new Set([
-        ...(def.poolKeys ? unionPools(def.poolKeys) : []),
-        ...(def.codes ?? []),
-      ]);
+      const allowed = new Set(requirementAllowedCodes(def));
       const candidates = [...allowed].filter(
         (code) => !isTaken(code) && !placed.byCode.has(code) && !next.bank.includes(code),
       );
@@ -480,25 +512,42 @@ export function smartFillRequirements(state: PlanState, selectedCodes: string[] 
         blockedLabels.add(def.label);
         continue;
       }
-      const best = options.sort(
+      const sorted = options.sort(
         (a, b) =>
           b.unmetCoverage - a.unmetCoverage ||
           Number(b.known) - Number(a.known) ||
           b.credits - a.credits ||
           termIndex(a.term) - termIndex(b.term) ||
           a.code.localeCompare(b.code),
-      )[0];
-      const outcome = placeBankCourse(next, best.code, best.term);
-      if (!outcome.placed) {
+      );
+      let chosenOutcome: ReturnType<typeof placeBankCourse> | null = null;
+      let chosenCode = "";
+      let chosenTerm = "";
+      const beforeProgress = result.progress;
+      for (const option of sorted) {
+        const outcome = placeBankCourse(next, option.code, option.term);
+        if (!outcome.placed) continue;
+        if (def.kind !== "pool") {
+          // Some rules (EE categories, Knowledge Domain, minor upper credits)
+          // only count certain extra courses; skip a pick that adds no progress.
+          const after = evaluateRequirements(outcome.state).find((r) => r.def.id === def.id);
+          if (!after || (!after.satisfied && after.progress <= beforeProgress)) continue;
+        }
+        chosenOutcome = outcome;
+        chosenCode = option.code;
+        chosenTerm = option.term;
+        break;
+      }
+      if (!chosenOutcome) {
         blockedLabels.add(def.label);
         continue;
       }
-      next = outcome.state;
+      next = chosenOutcome.state;
       placements.push({
-        code: best.code,
-        term: best.term,
-        slotLabel: def.label,
-        kind: outcome.kind === "slot" ? "slot" : "extra",
+        code: chosenCode,
+        term: chosenTerm,
+        slotLabel: chosenOutcome.kind === "slot" ? chosenOutcome.slotLabel ?? def.label : def.label,
+        kind: chosenOutcome.kind === "slot" ? "slot" : "extra",
       });
       placedExtra = true;
       break;
@@ -506,7 +555,7 @@ export function smartFillRequirements(state: PlanState, selectedCodes: string[] 
     if (!placedExtra) break;
   }
 
-  const remainingOpen = openSlots(next);
+  const remainingOpen = openSlots(next).filter((def) => !targetIds || targetIds.has(def.requirementId));
   const openReqIds = new Set(remainingOpen.map((def) => def.requirementId));
   const unfilledRequirements: RequirementGap[] = remainingOpen.map((def) => ({
     slotLabel: def.boxLabel,
@@ -514,6 +563,7 @@ export function smartFillRequirements(state: PlanState, selectedCodes: string[] 
   }));
   for (const result of evaluateRequirements(next)) {
     if (result.satisfied || openReqIds.has(result.def.id)) continue;
+    if (targetIds && !targetIds.has(result.def.id)) continue;
     if (unfilledRequirements.some((gap) => gap.slotLabel === result.def.label)) continue;
     unfilledRequirements.push({
       slotLabel: result.def.label,

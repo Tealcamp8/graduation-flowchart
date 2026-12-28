@@ -50,6 +50,7 @@ export type PlanAction =
   | { type: "removeFromBank"; code: string }
   | { type: "bankSlot"; slotId: string }
   | { type: "bankExtra"; id: string }
+  | { type: "deleteFutureCourses" }
   | { type: "removeTakenFromPlan"; codes: string[] }
   | { type: "resetPlan"; inputs?: Partial<PlanInputs> }
   | { type: "loadState"; state: PlanState };
@@ -212,6 +213,21 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
       };
     }
 
+    case "deleteFutureCourses": {
+      // Remove every scheduled future class and additional course. Locked
+      // history cards, inputs, hidden boxes, terms and the class bank stay.
+      let changed = false;
+      const slots: Record<string, SlotState> = { ...state.slots };
+      for (const [id, slot] of Object.entries(slots)) {
+        if (slot.course !== null) {
+          slots[id] = { ...slot, course: null };
+          changed = true;
+        }
+      }
+      if (state.extras.length > 0) changed = true;
+      return changed ? { ...state, slots, extras: [] } : state;
+    }
+
     case "removeTakenFromPlan": {
       // After loading a newer audit, drop planned copies of courses that are
       // now taken/in progress: the taken card is locked and covers them.
@@ -246,6 +262,15 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
     default:
       return state;
   }
+}
+
+/** Count of scheduled future classes (requirement slots + additional courses). */
+export function scheduledFutureCount(state: PlanState): number {
+  let count = state.extras.length;
+  for (const slot of Object.values(state.slots)) {
+    if (slot.course !== null) count += 1;
+  }
+  return count;
 }
 
 /** All terms that a course can be moved to, accounting for summer classes. */

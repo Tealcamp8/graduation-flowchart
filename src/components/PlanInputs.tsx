@@ -1,19 +1,20 @@
 import { AUDIT, activeSamplePlan, isGenericCurriculum } from "../lib/curriculum";
 import { UMD_SAMPLE_PLANS_SOURCE } from "../lib/samplePlans";
 import { termLabel } from "../lib/terms";
-import { UploadIcon } from "./icons";
+import { TrashIcon, UploadIcon } from "./icons";
 import type { PlanInputs as Inputs, PlanState } from "../lib/types";
 import type { PlanAction } from "../lib/state";
-import { expectedFinalChoices } from "../lib/state";
+import { expectedFinalChoices, scheduledFutureCount } from "../lib/state";
 
 interface PlanInputsProps {
   state: PlanState;
   dispatch: (action: PlanAction) => void;
   onOpenApas: () => void;
   onReset: () => void;
+  onDeleteFuture: () => void;
 }
 
-export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanInputsProps) {
+export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset, onDeleteFuture }: PlanInputsProps) {
   const { inputs } = state;
   const choices = expectedFinalChoices(state);
   const generic = isGenericCurriculum();
@@ -149,6 +150,16 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanIn
             title="Upload APAS PDFs or paste APAS report text"
           >
             <UploadIcon size={13} /> APAS PDFs / paste text
+          </button>
+          <button
+            type="button"
+            className="btn btn-small btn-ghost btn-danger-ghost"
+            onClick={onDeleteFuture}
+            disabled={scheduledFutureCount(state) === 0}
+            title="Delete all scheduled future classes and additional courses. Locked history cards, inputs and the class bank stay."
+          >
+            <TrashIcon size={13} /> Delete future classes
+            {scheduledFutureCount(state) > 0 ? ` (${scheduledFutureCount(state)})` : ""}
           </button>
           <button
             type="button"

@@ -40,7 +40,7 @@ import {
 import type { AutoPlaceResult } from "./lib/bank";
 import { UMD_SAMPLE_PLANS_SOURCE } from "./lib/samplePlans";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
-import { createDefaultState, planReducer } from "./lib/state";
+import { createDefaultState, planReducer, scheduledFutureCount } from "./lib/state";
 import { termLabel } from "./lib/terms";
 import type { DragPayload, PickerTarget, PlanState } from "./lib/types";
 import { evaluatePlan } from "./lib/validate";
@@ -327,8 +327,8 @@ export default function App() {
   );
 
   const handleSmartFill = useCallback(
-    (codes: string[]) => {
-      const result = smartFillRequirements(state, codes);
+    (codes: string[], requirementIds?: string[]) => {
+      const result = smartFillRequirements(state, codes, requirementIds);
       setAutoResult(result);
       const placed = result.placements.length;
       const slotsFilled = result.placements.filter((p) => p.kind === "slot").length;
@@ -346,14 +346,27 @@ export default function App() {
         );
       } else {
         showToast(
-          `Smart-filled ${slotsFilled} requirement box${slotsFilled === 1 ? "" : "es"} · placed ${placed} class${
-            placed === 1 ? "" : "es"
+          `Smart-filled ${placed} class${placed === 1 ? "" : "es"}${
+            slotsFilled > 0 ? ` · ${slotsFilled} requirement box${slotsFilled === 1 ? "" : "es"}` : ""
           }`,
         );
       }
     },
     [state, showToast],
   );
+
+  const handleDeleteFuture = useCallback(() => {
+    const count = scheduledFutureCount(state);
+    setFocusUid(null);
+    setAutoResult(null);
+    setDragPayload(null);
+    if (count === 0) {
+      showToast("No future classes to delete");
+      return;
+    }
+    dispatch({ type: "deleteFutureCourses" });
+    showToast(`Deleted ${count} future class${count === 1 ? "" : "es"}`);
+  }, [state, showToast]);
 
   const handleLoadSeed = (loaded: PlanState) => {
     dispatch({ type: "loadState", state: loaded });
@@ -462,8 +475,14 @@ export default function App() {
                   : "Reset to the sample 7-semester plan",
               );
             }}
+            onDeleteFuture={handleDeleteFuture}
           />
-          <SummaryPanel state={state} evaluation={evaluation} dispatch={dispatch} />
+          <SummaryPanel
+            state={state}
+            evaluation={evaluation}
+            dispatch={dispatch}
+            onSmartFill={(requirementIds) => handleSmartFill([], requirementIds)}
+          />
         </div>
 
         <Board
