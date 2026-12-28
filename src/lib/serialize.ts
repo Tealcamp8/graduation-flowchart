@@ -37,6 +37,7 @@ interface CompactPayload {
   i: [string, number, number];
   s: Record<string, [string | null, string, number]>;
   x: [string, string][];
+  b: string[];
 }
 
 function toCompact(state: PlanState): CompactPayload {
@@ -51,6 +52,7 @@ function toCompact(state: PlanState): CompactPayload {
     i: [state.inputs.expectedFinal, state.inputs.maxCredits, state.inputs.includeSummer ? 1 : 0],
     s,
     x: state.extras.map((e) => [e.code, e.term]),
+    b: state.bank,
   };
 }
 
@@ -71,6 +73,7 @@ export function exportPlanFile(state: PlanState): string {
       inputs: state.inputs,
       slots: state.slots,
       extras: state.extras,
+      bank: state.bank,
     },
     null,
     2,
@@ -103,6 +106,20 @@ function cleanTermOrNull(value: unknown): string | null {
   return value;
 }
 
+function cleanBank(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of value) {
+    if (out.length >= 120) break;
+    const code = cleanCode(raw);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+  }
+  return out;
+}
+
 function cleanInputs(expectedFinal: unknown, maxCredits: unknown, includeSummer: unknown): PlanInputs {
   let expected = typeof expectedFinal === "string" && isTermId(expectedFinal) ? expectedFinal : DEFAULT_INPUTS.expectedFinal;
   if (termIndex(expected) < termIndex("SP2028") || termIndex(expected) > termIndex("F2040")) {
@@ -121,6 +138,7 @@ function buildState(
   inputs: PlanInputs,
   slotEntries: Map<string, SlotState>,
   extrasIn: { code: string; term: string }[],
+  bank: string[] = [],
 ): PlanState {
   const slots: Record<string, SlotState> = defaultSlotState();
   for (const def of SLOT_DEFS) {
@@ -134,7 +152,7 @@ function buildState(
     code: e.code,
     term: e.term,
   }));
-  return { version: STATE_VERSION, inputs, slots, extras };
+  return { version: STATE_VERSION, inputs, slots, extras, bank };
 }
 
 function decodeCompact(payload: unknown): PlanState {
@@ -168,7 +186,7 @@ function decodeCompact(payload: unknown): PlanState {
       extrasIn.push({ code, term });
     }
   }
-  return buildState(inputs, slotEntries, extrasIn);
+  return buildState(inputs, slotEntries, extrasIn, cleanBank(payload.b));
 }
 
 function decodeFile(payload: unknown): PlanState {
@@ -204,7 +222,7 @@ function decodeFile(payload: unknown): PlanState {
       extrasIn.push({ code, term });
     }
   }
-  return buildState(inputs, slotEntries, extrasIn);
+  return buildState(inputs, slotEntries, extrasIn, cleanBank(payload.bank));
 }
 
 export type DecodeResult = { ok: true; state: PlanState } | { ok: false; error: string };
@@ -254,5 +272,6 @@ export function toStorageJson(state: PlanState): string {
     inputs: state.inputs,
     slots: state.slots,
     extras: state.extras,
+    bank: state.bank,
   });
 }

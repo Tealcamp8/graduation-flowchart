@@ -32,6 +32,7 @@ export function createDefaultState(): PlanState {
     },
     slots: defaultSlotState(),
     extras: defaultExtraCourses(),
+    bank: [],
   };
 }
 
@@ -45,6 +46,10 @@ export type PlanAction =
   | { type: "addExtra"; code: string; term: string }
   | { type: "moveExtra"; id: string; term: string }
   | { type: "removeExtra"; id: string }
+  | { type: "addToBank"; code: string }
+  | { type: "removeFromBank"; code: string }
+  | { type: "bankSlot"; slotId: string }
+  | { type: "bankExtra"; id: string }
   | { type: "removeTakenFromPlan"; codes: string[] }
   | { type: "resetPlan"; inputs?: Partial<PlanInputs> }
   | { type: "loadState"; state: PlanState };
@@ -56,6 +61,16 @@ function nextExtraId(extras: ExtraCourse[]): string {
     if (m) max = Math.max(max, Number(m[1]));
   }
   return `x${max + 1}`;
+}
+
+function normalizeCourseCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, " ");
+}
+
+function addBankCode(bank: string[], rawCode: string): string[] {
+  const code = normalizeCourseCode(rawCode);
+  if (!code || bank.includes(code)) return bank;
+  return [...bank, code];
 }
 
 function sanitizeInputs(inputs: PlanInputs): PlanInputs {
@@ -166,6 +181,37 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
     case "removeExtra":
       return { ...state, extras: state.extras.filter((e) => e.id !== action.id) };
 
+    case "addToBank": {
+      const bank = addBankCode(state.bank, action.code);
+      return bank === state.bank ? state : { ...state, bank };
+    }
+
+    case "removeFromBank": {
+      const code = normalizeCourseCode(action.code);
+      if (!state.bank.includes(code)) return state;
+      return { ...state, bank: state.bank.filter((c) => c !== code) };
+    }
+
+    case "bankSlot": {
+      const slot = state.slots[action.slotId];
+      if (!slot || !slot.course) return state;
+      return {
+        ...state,
+        slots: { ...state.slots, [action.slotId]: { course: null, term: slot.term } },
+        bank: addBankCode(state.bank, slot.course),
+      };
+    }
+
+    case "bankExtra": {
+      const extra = state.extras.find((e) => e.id === action.id);
+      if (!extra) return state;
+      return {
+        ...state,
+        extras: state.extras.filter((e) => e.id !== action.id),
+        bank: addBankCode(state.bank, extra.code),
+      };
+    }
+
     case "removeTakenFromPlan": {
       // After loading a newer audit, drop planned copies of courses that are
       // now taken/in progress: the taken card is locked and covers them.
@@ -180,7 +226,9 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
       }
       const extras = state.extras.filter((e) => !codes.has(e.code));
       if (extras.length !== state.extras.length) changed = true;
-      return changed ? { ...state, slots, extras } : state;
+      const bank = state.bank.filter((code) => !codes.has(code));
+      if (bank.length !== state.bank.length) changed = true;
+      return changed ? { ...state, slots, extras, bank } : state;
     }
 
     case "resetPlan":
@@ -189,6 +237,7 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
         inputs: action.inputs ? sanitizeInputs({ ...state.inputs, ...action.inputs }) : state.inputs,
         slots: defaultSlotState(),
         extras: defaultExtraCourses(),
+        bank: [],
       };
 
     case "loadState":

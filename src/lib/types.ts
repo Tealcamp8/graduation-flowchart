@@ -78,6 +78,8 @@ export interface PlanState {
   inputs: PlanInputs;
   slots: Record<string, SlotState>;
   extras: ExtraCourse[];
+  /** Unplaced future classes waiting in the class bank (course codes). */
+  bank: string[];
 }
 
 export interface PrereqGroup {
@@ -108,7 +110,13 @@ export interface PrereqEdge {
   toCode: string;
 }
 
-export type PickerTarget = { kind: "slot"; slotId: string } | { kind: "extra"; term: string };
+export type PickerTarget = { kind: "slot"; slotId: string } | { kind: "extra"; term: string } | { kind: "bank" };
+
+/** A card being dragged: a planned card on the board or an unplaced class from the bank. */
+export type DragPayload =
+  | { kind: "slot"; id: string }
+  | { kind: "extra"; id: string }
+  | { kind: "bank"; code: string };
 
 export interface PlanIssue {
   id: string;

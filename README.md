@@ -39,7 +39,8 @@ The default 105 credits match 15 credits in each term from Fall 2027 to Fall 203
 - **Dark / light mode toggle** in the header (top of the page). The choice is saved in `localStorage` and applied before first paint.
 - **APAS reports for any major or minor.** Click **APAS PDFs / paste text** in Plan inputs. Drop in or choose an APAS **Audit Results** PDF, or paste the report text, then apply. `pdf.js` reads the text locally in the page and a deterministic parser rebuilds the taken courses and requirement pools. Generic reports (any major or minor, such as Biology BA - Life Sciences or Accounting BAcc - Pre-Major) replace the active curriculum; when the program matches an official UMD Duluth sample plan, its courses and terms fill the boxes, otherwise the app generates empty dotted choice boxes. The bundled Computer Engineering + Arts in Media Minor reports keep their detailed layout and merge rules. **Restore bundled APAS data** brings the shipped data back.
 - **Official UMD Duluth sample plans.** `src/data/samplePlans.json` bundles 203 sample plans fetched from [sampleplan.umn.edu/duluth-sample-plans](https://sampleplan.umn.edu/duluth-sample-plans) (including Biology B.A. - Life Sciences and Accounting B.Acc.). A generic APAS program name is matched by normalized title; the matched plan fills requirement boxes with concrete courses in sequential terms, turns placeholder rows (LE, Bio Elective, etc.) into dotted choice boxes, and adds leftover concrete courses from the catalog as draggable "Additional course" cards. The expected final semester is set to the plan's last term, and the Reset button reloads the matched sample plan.
-- **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term and summer rules are all computed in `src/lib/*.ts` with no AI calls. PDF upload and paste are parsed in the browser; files are never uploaded (only the app's own `pdf.js` assets load from its static host).
+- **Future class bank and auto-placement.** Below the flow chart, the **Future class bank** holds unplaced future classes. Drag a planned card down to the bank to unschedule it (its requirement box becomes dotted again), or drag a bank card into any future term to place it — into a matching open requirement box when one exists, otherwise as an additional course. **Add class** searches the catalog; **Available for open boxes** lists picker-pool classes you can drag into a term or add to the bank with `+`. Each bank card has a checkbox; **Auto-place selected** schedules the checked classes with deterministic rules: prerequisite classes go first, each class gets the earliest term up to the expected final semester that allows its catalog offering and stays under the max credit limit, summer terms are used only when summer classes are on, and open requirement boxes are filled before extras. Any skipped class and reason is shown in the bank result note. Bank contents are saved in plans, seed codes and `localStorage`.
+- **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term, summer rules and auto-placement are all computed in `src/lib/*.ts` with no AI calls. PDF upload and paste are parsed in the browser; files are never uploaded (only the app's own `pdf.js` assets load from its static host).
 - **Save and load.** Download `gradflow-plan.json`, import it back, or copy a compact **seed code** (`GF1.` + base64url JSON). The seed dialog also accepts pasted JSON. The working plan autosaves to `localStorage`.
 
 Plan inputs (top of the page):
@@ -99,13 +100,14 @@ No environment variables, accounts, backend or API keys are needed. Everything r
   "version": 1,
   "inputs": { "expectedFinal": "F2030", "maxCredits": 15, "includeSummer": false },
   "slots": { "core1-ee2212": { "course": "EE 2212", "term": "SP2028", "origin": "default" } },
-  "extras": [{ "id": "x1", "code": "ART 1003", "term": "F2029" }]
+  "extras": [{ "id": "x1", "code": "ART 1003", "term": "F2029" }],
+  "bank": ["EE 3151"]
 }
 ```
 
 **Seed code** — `GF1.` followed by base64url-encoded compact JSON of the same plan. It is plain text: copy it into notes, a message, or another browser.
 
-`Import` and the seed dialog accept either form. Loading a plan replaces the current one. Invalid text shows an error and leaves the plan unchanged. `Reset to sample plan` restores the recommended 7-semester bundled plan (inputs are kept); for a matched generic UMD program, `Reset to UMD sample plan` reloads that official plan and its leftover boxes.
+`Import` and the seed dialog accept either form. Loading a plan replaces the current one. Invalid text shows an error and leaves the plan unchanged. `Reset to sample plan` restores the recommended 7-semester bundled plan (inputs are kept, bank cleared); for a matched generic UMD program, `Reset to UMD sample plan` reloads that official plan and its leftover boxes. Saved plans without a `bank` field load with an empty bank.
 
 `localStorage` keys: `gradflow-plan-v1` (plan), `gradflow-theme` (`light` / `dark`) and `gradflow-audit-v1` (APAS data loaded from a PDF or pasted text; absent when the bundled data is in use). Plan files and seed codes contain only the plan, not uploaded APAS data.
 
@@ -205,7 +207,8 @@ Notes:
 | `src/lib/prereqs.ts` | Hand-curated prerequisite and concurrency table for EE, CS, MATH, PHYS, WRIT, ART and related courses |
 | `src/lib/validate.ts` | `evaluatePlan`: requirements, issues, credit-by-term, arrows, feasibility |
 | `src/lib/terms.ts` | Term IDs (`F2027`, `SP2028`, …), labels, ordering, past/future tests |
-| `src/lib/state.ts` | Reducer: inputs, fill/clear/hide slot, move slot, add/move/remove extra, load, reset |
+| `src/lib/state.ts` | Reducer: inputs, fill/clear/hide slot, move slot, add/move/remove extra, bank add/remove and move to bank, load, reset |
+| `src/lib/bank.ts` | Future class bank logic: place a bank class into an open box or extra, unschedule cards into the bank, suggestions for open boxes, and deterministic auto-placement |
 | `src/lib/board.ts` | Builds the semester columns shown on the board |
 | `src/lib/serialize.ts` | Seed encode/decode, plan file export/import, storage JSON |
 | `src/lib/apasParser.ts` | Deterministic parser for APAS Audit Results text from PDFs or paste: bundled CE/Arts layout and generic any-major/minor requirements, pools and taken rows |
@@ -234,11 +237,11 @@ graduation-flowchart/
 │   ├── App.tsx / main.tsx
 │   ├── styles.css              # Theme tokens, layout, cards, edges, modals
 │   ├── components/             # Header, PlanInputs, SummaryPanel, Board, BoardCard,
-│   │                           # ChoiceSlot, CoursePicker, PrereqArrows, SeedDialog,
-│   │                           # ApasImportDialog, icons
+│   │                           # ChoiceSlot, CoursePicker, CourseBank, PrereqArrows,
+│   │                           # SeedDialog, ApasImportDialog, icons
 │   ├── data/audit.json         # Generated data set (do not edit by hand)
 │   ├── data/samplePlans.json   # Generated UMD Duluth sample plans (do not edit by hand)
-│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore, pdfLines, genericApas, samplePlans)
+│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore, pdfLines, genericApas, samplePlans, bank)
 └── .github/workflows/ci.yml    # bun install, bun test, bun run build
 ```
 
@@ -246,7 +249,7 @@ graduation-flowchart/
 
 ## Tests
 
-`bun test` runs 67 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts`, `src/lib/auditStore.test.ts`, `src/lib/pdfLines.test.ts`, `src/lib/genericApas.test.ts` and `src/lib/samplePlans.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store/PDF-line suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, same-kind replacement that keeps an uploaded report of the other kind, single-report merge rules, apply/restore, plan reconciliation for newly taken courses, malformed stored overrides, `localStorage` persistence, re-evaluation after an uploaded report changes taken courses, and PDF text-item row reconstruction. The generic APAS suite covers Biology-style and dense Accounting-style reports, missing-requirement errors, empty-box fallback for an unmatched program, sample-plan loading for Biology, requirement evaluation with counts and minimum credits, restoring the bundled curriculum, and validation of stored generic audits. The sample-plan suite checks the bundled UMD plans, matching for both example programs, degree-type mismatch handling, study-abroad preference and self-matching of every bundled title.
+`bun test` runs 75 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts`, `src/lib/auditStore.test.ts`, `src/lib/pdfLines.test.ts`, `src/lib/genericApas.test.ts`, `src/lib/samplePlans.test.ts` and `src/lib/bank.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store/PDF-line suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, same-kind replacement that keeps an uploaded report of the other kind, single-report merge rules, apply/restore, plan reconciliation for newly taken courses, malformed stored overrides, `localStorage` persistence, re-evaluation after an uploaded report changes taken courses, and PDF text-item row reconstruction. The generic APAS suite covers Biology-style and dense Accounting-style reports, missing-requirement errors, empty-box fallback for an unmatched program, sample-plan loading for Biology, requirement evaluation with counts and minimum credits, restoring the bundled curriculum, and validation of stored generic audits. The sample-plan suite checks the bundled UMD plans, matching for both example programs, degree-type mismatch handling, study-abroad preference and self-matching of every bundled title. The bank suite covers moving slots and extras to the bank, placing bank classes into matching open boxes or extras, duplicate/taken guards, auto-placement into an open box, prerequisite ordering, credit caps, target limits, catalog offering terms, summer on/off, open-box suggestions, and seed/file round-trips including bank data and legacy plans without a bank.
 
 ---
 
@@ -256,6 +259,8 @@ graduation-flowchart/
 - In generic mode, prerequisite and concurrency arrows exist only for courses in the curated `PREREQS` table; other courses show no arrows. Always confirm prerequisites, "or" options, exceptions and consent requirements with an advisor.
 - Course titles, credits and offering terms stay on the bundled catalog for both bundled and generic reports. New courses from a later catalog year show unknown-metadata warnings and zero credits, and AP/transfer exceptions outside the listed pools may leave boxes open. Scanned PDFs need pasted text.
 - A generic upload replaces the whole active curriculum and resets the plan to the matched UMD sample plan when one exists (otherwise empty choice boxes); save a plan or seed code first if you want to keep it. Only one generic report is active at a time. Sample plans are general templates, not personalized audits; a sheet row can raise an offering or prerequisite warning when the catalog differs.
+- Auto-placement is a deterministic earliest-fit scheduler, not an optimizer. It never moves existing cards to make room, never places past the expected final semester, and skips a class with a reason when its offering, prerequisite rule or the credit cap leaves no term open. Courses without catalog offering metadata are treated as flexible; courses without a curated prerequisite rule have no prerequisite check. Turn on summer classes before auto-placing summer-only courses.
+- The bank suggestions list only courses from currently open requirement boxes; use **Add class** to search the full catalog for extras or replacements.
 - Always click `Save .json` or copy a seed code before changing plans; browser storage is per browser and can be cleared.
 - The app does not write to APAS or register you for classes.
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { DragEvent } from "react";
 import { ApasImportDialog } from "./components/ApasImportDialog";
 import { Board } from "./components/Board";
+import { CourseBank } from "./components/CourseBank";
 import { CoursePicker } from "./components/CoursePicker";
 import { Header } from "./components/Header";
 import { PlanInputsPanel } from "./components/PlanInputs";
@@ -26,11 +28,18 @@ import {
   curriculumSignature,
   isGenericCurriculum,
 } from "./lib/curriculum";
+import {
+  autoPlaceBank,
+  placeBankCourse,
+  unscheduleExtraToBank,
+  unscheduleSlotToBank,
+} from "./lib/bank";
+import type { AutoPlaceResult } from "./lib/bank";
 import { UMD_SAMPLE_PLANS_SOURCE } from "./lib/samplePlans";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
 import { createDefaultState, planReducer } from "./lib/state";
 import { termLabel } from "./lib/terms";
-import type { PickerTarget, PlanState } from "./lib/types";
+import type { DragPayload, PickerTarget, PlanState } from "./lib/types";
 import { evaluatePlan } from "./lib/validate";
 
 const PLAN_STORAGE_KEY = "gradflow-plan-v1";
@@ -81,6 +90,8 @@ export default function App() {
   const [seedOpen, setSeedOpen] = useState(false);
   const [apasOpen, setApasOpen] = useState(false);
   const [focusUid, setFocusUid] = useState<string | null>(null);
+  const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
+  const [autoResult, setAutoResult] = useState<AutoPlaceResult | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimer = useRef<number | null>(null);
 
@@ -118,6 +129,17 @@ export default function App() {
 
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
+  const handleDragStart = useCallback((event: DragEvent<HTMLDivElement>, payload: DragPayload) => {
+    setDragPayload(payload);
+    event.dataTransfer.effectAllowed = payload.kind === "bank" ? "copyMove" : "move";
+    event.dataTransfer.setData(
+      "text/plain",
+      payload.kind === "bank" ? `bank:${payload.code}` : `${payload.kind}:${payload.id}`,
+    );
+  }, []);
+
+  const handleDragEnd = useCallback(() => setDragPayload(null), []);
+
   const handleSave = useCallback(() => {
     try {
       const blob = new Blob([exportPlanFile(state)], { type: "application/json" });
@@ -146,6 +168,7 @@ export default function App() {
         }
         dispatch({ type: "loadState", state: result.state });
         setFocusUid(null);
+        setAutoResult(null);
         showToast(`Loaded plan from ${file.name}`);
       } catch {
         showToast(`Could not read ${file.name}.`, "error");
@@ -156,20 +179,104 @@ export default function App() {
 
   const handlePickerSelect = (code: string) => {
     if (!pickerTarget) return;
+    setAutoResult(null);
     if (pickerTarget.kind === "slot") {
       const slot = SLOT_BY_ID[pickerTarget.slotId];
       dispatch({ type: "fillSlot", slotId: pickerTarget.slotId, code });
       showToast(`${code} (${creditsOf(code)} cr) placed in ${slot?.boxLabel ?? "the box"}`);
-    } else {
+    } else if (pickerTarget.kind === "extra") {
       dispatch({ type: "addExtra", code, term: pickerTarget.term });
       showToast(`${code} added to ${termLabel(pickerTarget.term)}`);
+    } else {
+      dispatch({ type: "addToBank", code });
+      showToast(`${code} added to the class bank`);
     }
     setPickerTarget(null);
   };
 
+  const handleDropBankCourse = useCallback(
+    (code: string, term: string) => {
+      const outcome = placeBankCourse(state, code, term);
+      setDragPayload(null);
+      if (!outcome.placed) {
+        showToast(`${code}: ${outcome.reason ?? "Could not place it."}`, "error");
+        return;
+      }
+      setAutoResult(null);
+      dispatch({ type: "loadState", state: outcome.state });
+      showToast(
+        `${code} placed in ${termLabel(term)}${
+          outcome.kind === "slot" && outcome.slotLabel ? ` · ${outcome.slotLabel}` : " · Additional course"
+        }`,
+      );
+    },
+    [state, showToast],
+  );
+
+  const handleMoveToBank = useCallback(
+    (payload: { kind: "slot" | "extra"; id: string }) => {
+      setDragPayload(null);
+      setAutoResult(null);
+      if (payload.kind === "slot") {
+        const slot = state.slots[payload.id];
+        if (!slot?.course) return;
+        dispatch({ type: "loadState", state: unscheduleSlotToBank(state, payload.id) });
+        showToast(`${slot.course} moved to the class bank`);
+      } else {
+        const extra = state.extras.find((e) => e.id === payload.id);
+        if (!extra) return;
+        dispatch({ type: "loadState", state: unscheduleExtraToBank(state, payload.id) });
+        showToast(`${extra.code} moved to the class bank`);
+      }
+    },
+    [state, showToast],
+  );
+
+  const handleAddToBank = useCallback(
+    (code: string) => {
+      setAutoResult(null);
+      dispatch({ type: "addToBank", code });
+      showToast(`${code} added to the class bank`);
+    },
+    [showToast],
+  );
+
+  const handleRemoveFromBank = useCallback(
+    (code: string) => {
+      setAutoResult(null);
+      dispatch({ type: "removeFromBank", code });
+      showToast(`${code} removed from the class bank`);
+    },
+    [showToast],
+  );
+
+  const handleAutoPlaceBank = useCallback(
+    (codes: string[]) => {
+      const result = autoPlaceBank(state, codes);
+      setAutoResult(result);
+      if (result.placements.length > 0) dispatch({ type: "loadState", state: result.state });
+      const placed = result.placements.length;
+      const skipped = result.skipped.length;
+      if (placed === 0) {
+        showToast(
+          skipped > 0
+            ? `${skipped} selected class${skipped === 1 ? "" : "es"} could not be placed`
+            : "No classes selected",
+          "error",
+        );
+      } else if (skipped > 0) {
+        showToast(`Auto-placed ${placed} class${placed === 1 ? "" : "es"} · ${skipped} skipped`, "error");
+      } else {
+        showToast(`Auto-placed ${placed} class${placed === 1 ? "" : "es"}`);
+      }
+    },
+    [state, showToast],
+  );
+
   const handleLoadSeed = (loaded: PlanState) => {
     dispatch({ type: "loadState", state: loaded });
     setFocusUid(null);
+    setAutoResult(null);
     showToast("Plan loaded from seed code");
   };
 
@@ -207,6 +314,8 @@ export default function App() {
     setAudit((prev) => ({ override, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
+    setAutoResult(null);
+    setDragPayload(null);
     showToast(
       `Applied APAS data${override.generic ? ` for ${override.generic.program}` : ""} from ${override.sources.length} report${
         override.sources.length === 1 ? "" : "s"
@@ -230,6 +339,8 @@ export default function App() {
     setAudit((prev) => ({ override: null, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
+    setAutoResult(null);
+    setDragPayload(null);
     showToast("Restored bundled APAS data");
   };
 
@@ -258,6 +369,8 @@ export default function App() {
                   : undefined,
               });
               setFocusUid(null);
+              setAutoResult(null);
+              setDragPayload(null);
               const sample = isGenericCurriculum() ? activeSamplePlan() : null;
               showToast(
                 isGenericCurriculum()
@@ -278,6 +391,25 @@ export default function App() {
           onToggleFocus={setFocusUid}
           onOpenPicker={setPickerTarget}
           dispatch={dispatch}
+          dragging={dragPayload}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onDropBankCourse={handleDropBankCourse}
+        />
+
+        <CourseBank
+          state={state}
+          evaluation={evaluation}
+          dragging={dragPayload}
+          autoResult={autoResult}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onOpenPicker={setPickerTarget}
+          onAddToBank={handleAddToBank}
+          onRemoveFromBank={handleRemoveFromBank}
+          onMoveToBank={handleMoveToBank}
+          onAutoPlace={handleAutoPlaceBank}
+          onDismissAutoResult={() => setAutoResult(null)}
         />
 
         <footer className="app-footer">

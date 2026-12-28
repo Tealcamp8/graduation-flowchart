@@ -8,7 +8,7 @@ function apply(...actions: PlanAction[]) {
 }
 
 describe("seed codes and plan files", () => {
-  test("seed round-trip keeps inputs, slot choices, hidden boxes and extras", () => {
+  test("seed round-trip keeps inputs, slot choices, hidden boxes, extras and the bank", () => {
     const state = apply(
       { type: "setInputs", patch: { expectedFinal: "SP2031", maxCredits: 16, includeSummer: true } },
       { type: "moveSlot", slotId: "ee1-ee4311", term: "F2029" },
@@ -17,6 +17,8 @@ describe("seed codes and plan files", () => {
       { type: "hideSlot", slotId: "core2-ee3325" },
       { type: "addExtra", code: "CS 2531", term: "SU2028" },
       { type: "addExtra", code: "CS 2511", term: "SP2029" },
+      { type: "addToBank", code: "EE 2111" },
+      { type: "addToBank", code: "MATH 3280" },
     );
     const seed = encodeSeed(state);
     expect(seed.startsWith("GF1.")).toBe(true);
@@ -40,6 +42,7 @@ describe("seed codes and plan files", () => {
       { type: "setInputs", patch: { expectedFinal: "F2031" } },
       { type: "fillSlot", slotId: "econ", code: "ECON 1023" },
       { type: "addExtra", code: "CS 2531", term: "SP2029" },
+      { type: "addToBank", code: "EE 3151" },
     );
     const file = exportPlanFile(state);
     expect(file).toContain('"app": "gradflow"');
@@ -85,6 +88,7 @@ describe("seed codes and plan files", () => {
         { code: "bad code", term: "SP2029" },
         { code: "CS 2531", term: "SP2025" },
       ],
+      bank: ["ee 2111", "bad code", "EE 2111", "MATH 3280"],
     };
     const decoded = decodePlan(JSON.stringify(payload));
     expect(decoded.ok).toBe(true);
@@ -98,5 +102,19 @@ describe("seed codes and plan files", () => {
     expect(st.slots["writ1120"].term).toBe("F2027"); // earlier than F2027 is fixed
     expect(st.slots["writ1120"].hidden).toBe(true);
     expect(st.extras).toEqual([{ id: "x1", code: "CS 2531", term: "SP2029" }]);
+    expect(st.bank).toEqual(["EE 2111", "MATH 3280"]);
+  });
+
+  test("plan files saved before the bank existed load with an empty bank", () => {
+    const old = {
+      app: "gradflow",
+      version: 1,
+      inputs: { expectedFinal: "F2030", maxCredits: 15, includeSummer: false },
+      slots: {},
+      extras: [],
+    };
+    const decoded = decodePlan(JSON.stringify(old));
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) expect(decoded.state.bank).toEqual([]);
   });
 });

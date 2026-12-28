@@ -34,6 +34,7 @@ interface Row {
   taken: boolean;
   placedElsewhere: { term: string }[];
   isCurrent: boolean;
+  inBank: boolean;
   disabled: boolean;
   tags: string[];
   chips: { text: string; detail: string }[];
@@ -70,15 +71,21 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
   const term =
     target.kind === "slot"
       ? state.slots[target.slotId]?.term ?? slotDef?.defaultTerm ?? "F2027"
-      : target.term;
+      : target.kind === "extra"
+        ? target.term
+        : null;
   const heading =
     target.kind === "slot" && slotDef
       ? `${SECTION_META[slotDef.section].label} · ${slotDef.boxLabel}`
-      : `Extra course · ${termLabel(term)}`;
+      : target.kind === "extra"
+        ? `Extra course · ${termLabel(term!)}`
+        : "Future class bank";
   const description =
     target.kind === "slot"
       ? reqDef?.description ?? ""
-      : "Search the full UMD catalog export. Extra courses are counted by the same requirement checker as template boxes.";
+      : target.kind === "bank"
+        ? "Search the full UMD catalog export. Add classes to the bank, then drag them into a future term or auto-place them."
+        : "Search the full UMD catalog export. Extra courses are counted by the same requirement checker as template boxes.";
   const note = slotDef?.note;
 
   const baseOptions = useMemo(() => {
@@ -101,7 +108,7 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
         return tokens.every((t) => haystack.includes(t));
       });
     }
-    return target.kind === "extra" ? list.slice(0, EXTRA_RESULT_LIMIT) : list;
+    return target.kind === "slot" ? list : list.slice(0, EXTRA_RESULT_LIMIT);
   }, [baseOptions, query, target.kind]);
 
   const currentUnmet = useMemo(() => new Set(evaluation.unmet.map((r) => r.def.id)), [evaluation.unmet]);
@@ -115,19 +122,26 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
         (p) => !(target.kind === "slot" && p.slotId === target.slotId),
       );
       const isCurrent = target.kind === "slot" && state.slots[target.slotId]?.course === code;
+      const inBank = target.kind === "bank" && state.bank.includes(code);
 
       let nextState = state;
       if (target.kind === "slot") nextState = planReducer(state, { type: "fillSlot", slotId: target.slotId, code });
-      else nextState = planReducer(state, { type: "addExtra", code, term: target.term });
+      else if (target.kind === "extra") nextState = planReducer(state, { type: "addExtra", code, term: target.term });
+      else nextState = planReducer(state, { type: "addToBank", code });
 
       const nextEval = evaluatePlan(nextState);
       const uid =
         target.kind === "slot"
           ? `slot:${target.slotId}`
-          : `extra:${nextState.extras[nextState.extras.length - 1]?.id ?? ""}`;
-      const chips = nextEval.issues
-        .filter((i) => i.severity === "error" && (i.uids ?? []).includes(uid))
-        .map(issueChip);
+          : target.kind === "extra"
+            ? `extra:${nextState.extras[nextState.extras.length - 1]?.id ?? ""}`
+            : null;
+      const chips =
+        target.kind === "bank"
+          ? []
+          : nextEval.issues
+              .filter((i) => i.severity === "error" && (i.uids ?? []).includes(uid ?? ""))
+              .map(issueChip);
       const leavesUnmet = nextEval.unmet.filter(
         (r) => !currentUnmet.has(r.def.id) && r.def.section !== "support",
       );
@@ -144,7 +158,8 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
         taken,
         placedElsewhere,
         isCurrent,
-        disabled: taken || placedElsewhere.length > 0,
+        inBank,
+        disabled: taken || placedElsewhere.length > 0 || inBank,
         tags,
         chips,
         leavesUnmet,
@@ -172,7 +187,8 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
     };
   }, [onClose]);
 
-  const truncated = target.kind === "extra" && baseOptions.length > filtered.length && filtered.length === EXTRA_RESULT_LIMIT;
+        const truncated =
+        target.kind !== "slot" && baseOptions.length > filtered.length && filtered.length === EXTRA_RESULT_LIMIT;
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose} role="presentation">
@@ -188,10 +204,14 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
             <span className={`picker-kicker section-text-${slotDef?.section ?? "support"}`}>
               <span className={`chip-dot section-bg-${slotDef?.section ?? "support"}`} />
               {heading}
-              {target.kind === "slot" && <span className="picker-term-chip">{termLabel(term)}</span>}
+              {target.kind === "slot" && term && <span className="picker-term-chip">{termLabel(term)}</span>}
             </span>
             <h2 id="picker-title">
-              {target.kind === "slot" ? "Choose a course for this box" : "Add a course"}
+              {target.kind === "slot"
+                ? "Choose a course for this box"
+                : target.kind === "bank"
+                  ? "Add a class to the bank"
+                  : "Add a course"}
             </h2>
             <p className="picker-desc">{description}</p>
             {note && <p className="picker-note">{note}</p>}
@@ -232,7 +252,8 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
           ) : (
             <>
               {filtered.length} of {baseOptions.length} course{baseOptions.length === 1 ? "" : "s"}
-              {target.kind === "slot" ? " allowed for this requirement" : ""} · click a row to place it
+              {target.kind === "slot" ? " allowed for this requirement" : ""} ·{" "}
+              {target.kind === "bank" ? "click a row to add it to the class bank" : "click a row to place it"}
             </>
           )}
         </div>
@@ -265,6 +286,7 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
                   <span className="picker-tags">
                     {row.isCurrent && <span className="tag tag-current">Current choice</span>}
                     {row.taken && <span className="tag tag-muted">Already completed</span>}
+                    {row.inBank && <span className="tag tag-muted">Already in bank</span>}
                     {row.placedElsewhere.length > 0 && (
                       <span className="tag tag-muted">
                         Already in plan · {termLabel(row.placedElsewhere[0].term)}
@@ -296,7 +318,9 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
                     )}
                   </span>
                 </span>
-                <span className="picker-cta">{row.isCurrent ? "Keep" : "Choose"}</span>
+                <span className="picker-cta">
+                  {row.isCurrent ? "Keep" : row.inBank ? "In bank" : target.kind === "bank" ? "Add" : "Choose"}
+                </span>
               </button>
             );
           })}
@@ -304,7 +328,8 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
 
         <footer className="picker-foot">
           <span>
-            <span className="tag tag-muted">Greyed out</span> = already completed or already in your plan.
+            <span className="tag tag-muted">Greyed out</span> = already completed, already in your plan
+            {target.kind === "bank" ? ", or already in the bank" : ""}.
           </span>
           <span>
             <span className="tag tag-warn">Warn</span> = choosing it would create an issue or leave a requirement

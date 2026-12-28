@@ -4,7 +4,7 @@ import { AUDIT, REQUIREMENTS, SECTION_META, columnForTakenTerm, isGenericCurricu
 import { buildBoardColumns } from "../lib/board";
 import type { BoardColumn } from "../lib/board";
 import type { PlanAction } from "../lib/state";
-import type { PlanIssue, PlanState, PickerTarget, Section } from "../lib/types";
+import type { DragPayload, PlanIssue, PlanState, PickerTarget, Section } from "../lib/types";
 import type { PlanEvaluation } from "../lib/validate";
 import { ChoiceSlot } from "./ChoiceSlot";
 import { LockedCard, PlannedCard } from "./BoardCard";
@@ -18,6 +18,10 @@ interface BoardProps {
   onToggleFocus: (uid: string | null) => void;
   onOpenPicker: (target: PickerTarget) => void;
   dispatch: (action: PlanAction) => void;
+  dragging: DragPayload | null;
+  onDragStart: (event: DragEvent<HTMLDivElement>, payload: DragPayload) => void;
+  onDragEnd: () => void;
+  onDropBankCourse: (code: string, term: string) => void;
 }
 
 const LEGEND_SECTIONS: Section[] = ["lided", "major", "minor", "support"];
@@ -33,9 +37,9 @@ interface ColumnProps {
   onOpenPicker: (target: PickerTarget) => void;
   dispatch: (action: PlanAction) => void;
   editableTerms: string[];
-  dragging: { kind: "slot" | "extra"; id: string } | null;
+  dragging: DragPayload | null;
   dragOver: boolean;
-  onDragStart: (event: DragEvent<HTMLDivElement>, payload: { kind: "slot" | "extra"; id: string }) => void;
+  onDragStart: (event: DragEvent<HTMLDivElement>, payload: DragPayload) => void;
   onDragEnd: () => void;
   onDragEnterColumn: (term: string) => void;
   onDragLeaveColumn: (term: string) => void;
@@ -248,8 +252,18 @@ function SemesterColumn({
   );
 }
 
-export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker, dispatch }: BoardProps) {
-  const [dragging, setDragging] = useState<{ kind: "slot" | "extra"; id: string } | null>(null);
+export function Board({
+  state,
+  evaluation,
+  focusUid,
+  onToggleFocus,
+  onOpenPicker,
+  dispatch,
+  dragging,
+  onDragStart,
+  onDragEnd,
+  onDropBankCourse,
+}: BoardProps) {
   const [dragOverTerm, setDragOverTerm] = useState<string | null>(null);
   const [showHistoryEdges, setShowHistoryEdges] = useState(true);
 
@@ -289,26 +303,18 @@ export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker
     return set;
   }, [focusUid, evaluation.edges, showHistoryEdges]);
 
-  const handleDragStart = (
-    event: DragEvent<HTMLDivElement>,
-    payload: { kind: "slot" | "extra"; id: string },
-  ) => {
-    setDragging(payload);
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", `${payload.kind}:${payload.id}`);
-  };
-
   const handleDragEnd = () => {
-    setDragging(null);
+    onDragEnd();
     setDragOverTerm(null);
   };
 
   const handleDrop = (term: string) => {
     if (dragging) {
       if (dragging.kind === "slot") dispatch({ type: "moveSlot", slotId: dragging.id, term });
-      else dispatch({ type: "moveExtra", id: dragging.id, term });
+      else if (dragging.kind === "extra") dispatch({ type: "moveExtra", id: dragging.id, term });
+      else onDropBankCourse(dragging.code, term);
     }
-    setDragging(null);
+    onDragEnd();
     setDragOverTerm(null);
   };
 
@@ -327,8 +333,8 @@ export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker
         <div>
           <h2 id="board-heading">Interactive flow chart</h2>
           <p className="card-sub">
-            Each column is a semester. Drag a course card to another future term (or use the arrow buttons). Locked
-            cards stay put. Arrows show prerequisites — hover or click a card to trace its arrows.
+            Each column is a semester. Drag a course card to another future term (or use the arrow buttons), or drag
+            it down to the class bank. Drag a class from the bank into a term to place it. Locked cards stay put.
           </p>
         </div>
         <label className="check-toggle" title="Show prerequisite arrows between courses you have already completed">
@@ -397,7 +403,7 @@ export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker
               editableTerms={editableTerms}
               dragging={dragging}
               dragOver={dragOverTerm === column.id}
-              onDragStart={handleDragStart}
+              onDragStart={onDragStart}
               onDragEnd={handleDragEnd}
               onDragEnterColumn={(term) => setDragOverTerm(term)}
               onDragLeaveColumn={(term) => setDragOverTerm((cur) => (cur === term ? null : cur))}
