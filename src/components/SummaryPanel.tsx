@@ -1,4 +1,4 @@
-import { REQUIREMENTS, SECTION_META } from "../lib/curriculum";
+import { REQUIREMENTS, SECTION_META, isGenericCurriculum } from "../lib/curriculum";
 import type { PlanAction } from "../lib/state";
 import { termLabel } from "../lib/terms";
 import type { PlanState, Section } from "../lib/types";
@@ -194,9 +194,9 @@ export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps)
             );
           })}
           <p className="audit-foot">
-            Requirement pools and rules come from the APAS reports. A course can count toward more than one requirement
-            (for example ART 1900 counts for both Fine Arts and the minor core). Total tracked items:{" "}
-            {REQUIREMENTS.length}.
+            {isGenericCurriculum()
+              ? `Requirement pools and counts come from the uploaded APAS report. A course can count toward more than one requirement when it appears in several lists. Total tracked items: ${REQUIREMENTS.length}.`
+              : `Requirement pools and rules come from the APAS reports. A course can count toward more than one requirement (for example ART 1900 counts for both Fine Arts and the minor core). Total tracked items: ${REQUIREMENTS.length}.`}
           </p>
         </div>
       </details>

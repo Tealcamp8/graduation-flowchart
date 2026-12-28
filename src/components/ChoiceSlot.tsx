@@ -17,7 +17,9 @@ export function ChoiceSlot({ slot, onOpen, onHide }: ChoiceSlotProps) {
     slot.note ??
     (need > 1
       ? `${options.length} options · ${need} courses needed for this requirement`
-      : `${options.length} option${options.length === 1 ? "" : "s"} in this list`);
+      : req?.minCredits !== undefined
+        ? `${options.length} option${options.length === 1 ? "" : "s"} · ${req.minCredits} credits needed`
+        : `${options.length} option${options.length === 1 ? "" : "s"} in this list`);
 
   return (
     <div className={`req-frame choice-frame section-${slot.section}`}>

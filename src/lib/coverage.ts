@@ -142,22 +142,48 @@ function evaluatePoolRequirement(def: RequirementDef, placed: PlacedIndex): Requ
     }),
   );
   const count = def.count ?? 1;
-  const satisfied = matched.length >= count;
   const noun = count === 1 ? "course" : "courses";
+  const credits = matched.reduce((sum, code) => sum + creditsOf(code), 0);
+  const allKnown = matched.every((code) => {
+    const info = AUDIT.catalog[code];
+    return Boolean(info && typeof info.credits === "number") || AUDIT.taken.some((t) => t.code === code);
+  });
+  const countMet = matched.length >= count;
+  const creditMet =
+    def.minCredits === undefined ||
+    credits >= def.minCredits ||
+    (!allKnown && matched.length > 0 && def.count !== undefined);
+  const satisfied = countMet && creditMet;
   let statusText: string;
   if (satisfied) {
-    statusText = matched.length === 1 ? `Met by ${matched[0]}` : `Met by ${matched.length} courses`;
+    statusText =
+      def.minCredits !== undefined && def.count === undefined
+        ? `Met · ${credits} cr`
+        : matched.length === 1
+          ? `Met by ${matched[0]}`
+          : `Met by ${matched.length} courses`;
+  } else if (def.minCredits !== undefined && def.count === undefined && matched.length > 0) {
+    statusText = `${credits} of ${def.minCredits} cr`;
   } else if (matched.length === 0) {
-    statusText = `Needs ${count} ${noun} from the list`;
-  } else {
+    statusText =
+      def.minCredits !== undefined && def.count === undefined
+        ? `Needs ${def.minCredits} credits from the list`
+        : `Needs ${count} ${noun} from the list`;
+  } else if (!countMet) {
     statusText = `${matched.length} of ${count} ${noun} placed`;
+  } else {
+    statusText = `${credits} of ${def.minCredits} cr`;
   }
+  const progress =
+    def.minCredits !== undefined && def.count === undefined
+      ? Math.min(1, credits / def.minCredits)
+      : Math.min(1, matched.length / count) * (creditMet ? 1 : 0.5);
   return {
     def,
     satisfied,
     matched,
     statusText,
-    progress: Math.min(1, matched.length / count),
+    progress,
   };
 }
 

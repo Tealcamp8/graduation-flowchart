@@ -1,4 +1,4 @@
-import { AUDIT } from "../lib/curriculum";
+import { AUDIT, isGenericCurriculum } from "../lib/curriculum";
 import { termLabel } from "../lib/terms";
 import { UploadIcon } from "./icons";
 import type { PlanInputs as Inputs, PlanState } from "../lib/types";
@@ -46,7 +46,7 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanIn
             {choices.map((term) => (
               <option key={term} value={term}>
                 {termLabel(term)}
-                {term === "F2030" ? " · sample plan" : ""}
+                {term === "F2030" && !isGenericCurriculum() ? " · sample plan" : ""}
               </option>
             ))}
           </select>
@@ -123,8 +123,17 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanIn
           >
             <UploadIcon size={13} /> APAS PDFs / paste text
           </button>
-          <button type="button" className="btn btn-small btn-ghost" onClick={onReset} title="Restore the recommended 7-semester plan (inputs are kept)">
-            Reset to sample plan
+          <button
+            type="button"
+            className="btn btn-small btn-ghost"
+            onClick={onReset}
+            title={
+              isGenericCurriculum()
+                ? "Reset the uploaded program to its empty requirement boxes (inputs are kept)"
+                : "Restore the recommended 7-semester plan (inputs are kept)"
+            }
+          >
+            {isGenericCurriculum() ? "Reset choice boxes" : "Reset to sample plan"}
           </button>
         </div>
       </div>

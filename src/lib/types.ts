@@ -40,6 +40,19 @@ export interface AuditData {
   catalog: Record<string, CatalogCourse>;
 }
 
+export interface ParsedRequirement {
+  id: string;
+  label: string;
+  section: Section;
+  /** Pool keys inside the parsed report's `pools` map. */
+  poolKeys: string[];
+  /** Courses needed from the pools (when APAS states a course count). */
+  count?: number;
+  /** Credits needed from the pools (when APAS states a credit total). */
+  minCredits?: number;
+  description: string;
+}
+
 export interface PlanInputs {
   expectedFinal: string; // term id, e.g. "F2030"
   maxCredits: number;

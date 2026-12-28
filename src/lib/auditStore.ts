@@ -1,8 +1,13 @@
 import { REQUIRED_MAJOR_POOLS, REQUIRED_MINOR_POOLS } from "./apasParser";
 import type { ParsedReport, ReportKind } from "./apasParser";
-import { AUDIT, TAKEN_LABELS } from "./curriculum";
+import {
+  AUDIT,
+  TAKEN_LABELS,
+  applyGenericCurriculum,
+  restoreBundledCurriculum,
+} from "./curriculum";
 import { apasTermToId, termIndex } from "./terms";
-import type { AuditData, TakenCourse } from "./types";
+import type { AuditData, ParsedRequirement, Section, TakenCourse } from "./types";
 
 /**
  * Runtime audit store. The app starts from the bundled audit.json. APAS
@@ -28,6 +33,8 @@ export interface AuditOverride {
   /** Derived from the applied reports (not stored in localStorage). */
   taken: TakenCourse[];
   pools: Record<string, string[]>;
+  /** Present when the active report is a generic APAS for any program. */
+  generic?: { program: string; requirements: ParsedRequirement[] };
 }
 
 export interface ParsedSource {
@@ -107,6 +114,28 @@ function canonicalSources(sources: { name: string; report: ParsedReport }[]): Au
 
 function buildFromSources(sources: AuditSource[], loadedAt: string): AuditOverride {
   const canonical = canonicalSources(sources);
+  const genericSources = canonical.filter((s) => s.report.format === "generic");
+  if (genericSources.length > 0) {
+    // A generic report carries its own program requirements; bundled CE/Arts
+    // data and other curated reports do not apply to it.
+    const primary =
+      genericSources.find((s) => s.report.kind === "major") ?? genericSources[0];
+    const report = primary.report;
+    const pools = clone(report.pools);
+    const taken = mergeTaken(genericSources.map((s) => s.report.taken));
+    return {
+      version: STORAGE_VERSION,
+      loadedAt,
+      sources: genericSources.map((s) => ({ name: s.name, report: clone(s.report) })),
+      taken,
+      pools,
+      generic: {
+        program: report.program,
+        requirements: clone(report.requirements ?? []),
+      },
+    };
+  }
+
   const major = canonical.find((s) => s.report.kind === "major");
   const minor = canonical.find((s) => s.report.kind === "minor");
 
@@ -150,6 +179,9 @@ export function buildAuditOverride(sources: ParsedSource[]): AuditOverride {
 /** Where the current APAS data comes from, for the footer and source note. */
 export function getAuditSourceSummary(override: AuditOverride | null): AuditSourceSummary {
   if (!override) return { uploaded: [], keptBundled: [] };
+  if (override.generic) {
+    return { uploaded: override.sources.map((s) => s.name), keptBundled: [] };
+  }
   const uploadedKinds = new Set(override.sources.map((s) => s.report.kind));
   return {
     uploaded: override.sources.map((s) => s.name),
@@ -169,24 +201,33 @@ export function applyAuditOverride(override: AuditOverride): void {
   const uploadedKinds = new Set(override.sources.map((s) => s.report.kind));
   const catalogSources = BASE_META.sources.filter((s) => s.kind === "catalog");
   // Keep showing the bundled report for the kind the user did not upload.
-  const remainingBundled = BASE_META.sources.filter((s) => {
-    const kind = bundledKindOf(s);
-    return kind !== null && !uploadedKinds.has(kind);
-  });
+  const remainingBundled = override.generic
+    ? []
+    : BASE_META.sources.filter((s) => {
+        const kind = bundledKindOf(s);
+        return kind !== null && !uploadedKinds.has(kind);
+      });
   AUDIT.meta = {
     ...clone(BASE_META),
     generatedAt: override.loadedAt,
-    note: "Bundled catalog with APAS data parsed in your browser from uploaded PDFs or pasted text. No AI involved.",
+    note: override.generic
+      ? "Bundled catalog with an uploaded APAS program parsed in your browser. No AI involved."
+      : "Bundled catalog with APAS data parsed in your browser from uploaded PDFs or pasted text. No AI involved.",
     sources: [
       ...override.sources.map((s) => ({
         file: s.name,
         kind: "apas",
-        program: PROGRAM_NAMES[s.report.kind],
+        program: s.report.program || PROGRAM_NAMES[s.report.kind],
       })),
       ...remainingBundled,
       ...catalogSources,
     ],
   };
+  if (override.generic) {
+    applyGenericCurriculum(override.generic.program, override.generic.requirements, override.taken);
+  } else {
+    restoreBundledCurriculum();
+  }
 }
 
 /** Put the original bundled APAS data back in memory. */
@@ -194,6 +235,7 @@ export function restoreBundledAudit(): void {
   AUDIT.taken = clone(BASE_TAKEN);
   AUDIT.pools = clone(BASE_POOLS);
   AUDIT.meta = clone(BASE_META);
+  restoreBundledCurriculum();
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +260,27 @@ function validTakenCourse(value: unknown): value is TakenCourse {
   );
 }
 
+function validSection(value: unknown): value is Section {
+  return value === "lided" || value === "major" || value === "minor" || value === "support";
+}
+
+function validRequirement(value: unknown): value is ParsedRequirement {
+  if (!isRecord(value)) return false;
+  if (typeof value.id !== "string" || value.id.length === 0) return false;
+  if (typeof value.label !== "string" || value.label.length === 0) return false;
+  if (!validSection(value.section)) return false;
+  if (typeof value.description !== "string") return false;
+  if (!Array.isArray(value.poolKeys) || !value.poolKeys.every((k) => typeof k === "string" && k.length > 0)) return false;
+  if (value.count !== undefined && (typeof value.count !== "number" || !Number.isFinite(value.count) || value.count < 0)) return false;
+  if (
+    value.minCredits !== undefined &&
+    (typeof value.minCredits !== "number" || !Number.isFinite(value.minCredits) || value.minCredits < 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function validReport(value: unknown): value is ParsedReport {
   if (!isRecord(value)) return false;
   if (value.kind !== "major" && value.kind !== "minor") return false;
@@ -225,6 +288,20 @@ function validReport(value: unknown): value is ParsedReport {
   if (!Array.isArray(value.taken) || !value.taken.every(validTakenCourse)) return false;
   if (!Array.isArray(value.warnings) || !value.warnings.every((w) => typeof w === "string")) return false;
   if (!isRecord(value.pools)) return false;
+  for (const list of Object.values(value.pools)) {
+    if (!Array.isArray(list) || !list.every((code) => typeof code === "string" && code.length > 0)) return false;
+  }
+  if (value.format !== undefined && value.format !== "curated" && value.format !== "generic") return false;
+  if (value.format === "generic") {
+    if (!Array.isArray(value.requirements) || value.requirements.length === 0) return false;
+    if (!value.requirements.every(validRequirement)) return false;
+    for (const req of value.requirements as ParsedRequirement[]) {
+      for (const key of req.poolKeys) {
+        if (!Array.isArray(value.pools[key])) return false;
+      }
+    }
+    return true;
+  }
   const required = value.kind === "major" ? REQUIRED_MAJOR_POOLS : REQUIRED_MINOR_POOLS;
   for (const key of required) {
     const list = value.pools[key];

@@ -1,4 +1,5 @@
 import type { ChangeEvent } from "react";
+import { activeProgramName, isGenericCurriculum } from "../lib/curriculum";
 import {
   DownloadIcon,
   LinkIcon,
@@ -29,7 +30,11 @@ export function Header({ theme, onToggleTheme, onSave, onImportFile, onOpenSeed 
         <LogoMark size={38} />
         <div className="brand-text">
           <h1>GradFlow</h1>
-          <p>Computer Engineering BSCpE · Arts in Media Minor</p>
+          <p>
+            {isGenericCurriculum()
+              ? activeProgramName() ?? "Uploaded APAS program"
+              : "Computer Engineering BSCpE · Arts in Media Minor"}
+          </p>
         </div>
       </div>
 

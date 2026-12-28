@@ -15,7 +15,14 @@ import {
   saveStoredAudit,
 } from "./lib/auditStore";
 import type { AuditOverride } from "./lib/auditStore";
-import { AUDIT, SLOT_BY_ID, creditsOf } from "./lib/curriculum";
+import {
+  AUDIT,
+  SLOT_BY_ID,
+  activeProgramName,
+  creditsOf,
+  curriculumSignature,
+  isGenericCurriculum,
+} from "./lib/curriculum";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
 import { createDefaultState, planReducer } from "./lib/state";
 import { termLabel } from "./lib/terms";
@@ -58,15 +65,17 @@ interface ToastState {
 }
 
 export default function App() {
+  // Restore any saved APAS override before the plan is decoded, because an
+  // uploaded program defines its own slot ids and requirement layout.
+  const [audit, setAudit] = useState<{ override: AuditOverride | null; version: number }>(() => ({
+    override: restoreStoredAudit(),
+    version: 0,
+  }));
   const [state, dispatch] = useReducer(planReducer, undefined, loadInitialPlan);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [seedOpen, setSeedOpen] = useState(false);
   const [apasOpen, setApasOpen] = useState(false);
-  const [audit, setAudit] = useState<{ override: AuditOverride | null; version: number }>(() => ({
-    override: restoreStoredAudit(),
-    version: 0,
-  }));
   const [focusUid, setFocusUid] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -168,6 +177,7 @@ export default function App() {
   });
 
   const handleApplyAudit = (override: AuditOverride) => {
+    const previousSignature = curriculumSignature();
     const takenCodes = new Set(override.taken.map((t) => t.code));
     let removed = 0;
     for (const slot of Object.values(state.slots)) {
@@ -178,20 +188,31 @@ export default function App() {
     }
     saveStoredAudit(override);
     applyAuditOverride(override);
-    if (removed > 0) dispatch({ type: "removeTakenFromPlan", codes: [...takenCodes] });
+    const nextSignature = curriculumSignature();
+    const resetNeeded = previousSignature !== nextSignature || Boolean(override.generic);
+    if (resetNeeded) dispatch({ type: "resetPlan" });
+    else if (removed > 0) dispatch({ type: "removeTakenFromPlan", codes: [...takenCodes] });
     setAudit((prev) => ({ override, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
     showToast(
-      `Applied APAS data from ${override.sources.length} report${override.sources.length === 1 ? "" : "s"} · ${override.taken.length} taken courses${
-        removed > 0 ? ` · removed ${removed} planned duplicate${removed === 1 ? "" : "s"}` : ""
+      `Applied APAS data${override.generic ? ` for ${override.generic.program}` : ""} from ${override.sources.length} report${
+        override.sources.length === 1 ? "" : "s"
+      } · ${override.taken.length} taken courses${
+        resetNeeded
+          ? " · plan reset for the uploaded program"
+          : removed > 0
+            ? ` · removed ${removed} planned duplicate${removed === 1 ? "" : "s"}`
+            : ""
       }`,
     );
   };
 
   const handleRestoreBundled = () => {
+    const previousSignature = curriculumSignature();
     clearStoredAudit();
     restoreBundledAudit();
+    if (curriculumSignature() !== previousSignature) dispatch({ type: "resetPlan" });
     setAudit((prev) => ({ override: null, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
@@ -217,7 +238,7 @@ export default function App() {
             onReset={() => {
               dispatch({ type: "resetPlan" });
               setFocusUid(null);
-              showToast("Reset to the sample 7-semester plan");
+              showToast(isGenericCurriculum() ? "Reset to empty requirement boxes" : "Reset to the sample 7-semester plan");
             }}
           />
           <SummaryPanel state={state} evaluation={evaluation} dispatch={dispatch} />
@@ -238,13 +259,15 @@ export default function App() {
             prerequisite/offering rules and credit arithmetic. No AI model is called.
           </span>
           <span className="footer-meta">
-            {audit.override
-              ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")}${
-                  auditSourceSummary.keptBundled.length > 0
-                    ? ` (bundled ${auditSourceSummary.keptBundled.join(", ")} kept)`
-                    : ""
-                }; course titles, credits and prerequisites from the bundled UMD catalog export.`
-              : `Data generated ${footerDate} from ${AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.`}
+            {audit.override?.generic
+              ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")} for ${activeProgramName() ?? audit.override.generic.program}. Pools and requirement counts come from the upload; titles, credits and offering terms come from the bundled UMD catalog export (subjects missing from the export show as unknown).`
+              : audit.override
+                ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")}${
+                    auditSourceSummary.keptBundled.length > 0
+                      ? ` (bundled ${auditSourceSummary.keptBundled.join(", ")} kept)`
+                      : ""
+                  }; course titles, credits and prerequisites from the bundled UMD catalog export.`
+                : `Data generated ${footerDate} from ${AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.`}
           </span>
         </footer>
       </main>

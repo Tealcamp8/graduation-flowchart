@@ -1,6 +1,6 @@
 import auditJson from "../data/audit.json";
-import { apasTermToId, termIndex } from "./terms";
-import type { AuditData, PlanInputs, Section } from "./types";
+import { apasTermToId, parseTerm, termIndex, termsBetween } from "./terms";
+import type { AuditData, ParsedRequirement, PlanInputs, Section, TakenCourse } from "./types";
 
 /** Data extracted from the APAS reports and catalog export by scripts/build-data.py. */
 export const AUDIT = auditJson as unknown as AuditData;
@@ -70,6 +70,8 @@ export interface RequirementDef {
   count?: number;
   /** Subjects that cannot count here (course must come from a different subject). */
   excludeSubjects?: string[];
+  /** Minimum credits needed from the allowed courses (used by uploaded APAS requirements). */
+  minCredits?: number;
 }
 
 export const REQUIREMENTS: RequirementDef[] = [
@@ -307,7 +309,7 @@ export interface SlotDef {
   codes?: string[];
   /** Courses in these subjects are not offered in this slot's picker. */
   excludeSubjects?: string[];
-  defaultCourse: string;
+  defaultCourse: string | null;
   defaultTerm: string;
   /** Small helper line shown in the picker / empty box. */
   note?: string;
@@ -815,4 +817,163 @@ export function courseRequirementTags(code: string, audit: AuditData = AUDIT): s
   }
   for (const s of subjects) tags.push(s);
   return tags;
+}
+
+// ===========================================================================
+// Runtime curriculum: bundled CE/Arts defaults or an uploaded generic APAS
+// ===========================================================================
+
+const BUNDLED_SNAPSHOT = {
+  requirements: JSON.parse(JSON.stringify(REQUIREMENTS)) as RequirementDef[],
+  slots: JSON.parse(JSON.stringify(SLOT_DEFS)) as SlotDef[],
+  takenLabels: JSON.parse(JSON.stringify(TAKEN_LABELS)) as Record<string, LabelInfo[]>,
+  sectionMeta: JSON.parse(JSON.stringify(SECTION_META)) as Record<Section, { label: string; blurb: string }>,
+};
+
+let activeGenericProgram: string | null = null;
+
+/** Identifier for the active requirement layout; changes trigger a plan reset. */
+export function curriculumSignature(): string {
+  return activeGenericProgram ? `generic:${activeGenericProgram}` : "bundled";
+}
+
+export function isGenericCurriculum(): boolean {
+  return activeGenericProgram !== null;
+}
+
+export function activeProgramName(): string | null {
+  return activeGenericProgram;
+}
+
+function genericCreditFor(code: string, taken: TakenCourse[]): number {
+  const cat = AUDIT.catalog[code];
+  if (cat && typeof cat.credits === "number") return cat.credits;
+  const row = taken.find((t) => t.code === code);
+  return row ? row.credits : 0;
+}
+
+/**
+ * Replace the requirement definitions, template slots and taken labels with
+ * those parsed from an arbitrary APAS report. The bundled data is kept in a
+ * snapshot and can be restored with restoreBundledCurriculum().
+ */
+export function applyGenericCurriculum(
+  program: string,
+  parsed: ParsedRequirement[],
+  taken: TakenCourse[],
+): void {
+  const defs: RequirementDef[] = parsed.map((req, index) => {
+    const def: RequirementDef = {
+      id: req.id || `gen-${index + 1}`,
+      section: req.section,
+      label: req.label,
+      description: req.description || `Uploaded APAS requirement: ${req.label}.`,
+      kind: "pool",
+      poolKeys: [...req.poolKeys],
+    };
+    if (req.count !== undefined) def.count = req.count;
+    if (req.minCredits !== undefined) def.minCredits = req.minCredits;
+    return def;
+  });
+
+  const takenCodes = taken.map((t) => t.code);
+  const newSlots: SlotDef[] = [];
+  const terms = termsBetween(FIRST_PLAN_TERM, BOARD_END_FLOOR).filter((term) => parseTerm(term).season !== "SU");
+
+  interface PendingSlot {
+    def: RequirementDef;
+  }
+  const pendingSlots: PendingSlot[] = [];
+
+  for (const def of defs) {
+    const allowed = new Set(unionPools(def.poolKeys ?? [], AUDIT));
+    const matched = [...new Set(takenCodes.filter((code) => allowed.has(code)))];
+    const matchedCredits = matched.reduce((sum, code) => sum + genericCreditFor(code, taken), 0);
+    const allKnown = matched.every((code) => {
+      const cat = AUDIT.catalog[code];
+      return Boolean(cat && typeof cat.credits === "number") || taken.some((t) => t.code === code);
+    });
+    let remaining = 0;
+    if (def.count !== undefined) {
+      const countMet = matched.length >= def.count;
+      const creditsMet = def.minCredits === undefined || matchedCredits >= def.minCredits || (!allKnown && matched.length > 0);
+      if (!countMet) remaining = def.count - matched.length;
+      else if (!creditsMet) remaining = 1;
+    } else if (def.minCredits !== undefined) {
+      const creditsMet = matchedCredits >= def.minCredits || (!allKnown && matched.length > 0);
+      if (!creditsMet) {
+        remaining = Math.max(1, Math.ceil((def.minCredits - matchedCredits) / 3));
+      }
+    } else {
+      remaining = matched.length > 0 ? 0 : 1;
+    }
+    remaining = Math.max(0, Math.min(remaining, 20));
+    for (let n = 0; n < remaining; n += 1) pendingSlots.push({ def });
+  }
+
+  const perTerm = Math.max(1, Math.ceil(pendingSlots.length / terms.length));
+  const termOrderCount = new Map<string, number>();
+  pendingSlots.forEach((item, index) => {
+    const term = terms[Math.min(terms.length - 1, Math.floor(index / Math.max(1, perTerm)))] ?? FIRST_PLAN_TERM;
+    const order = (termOrderCount.get(term) ?? 0) + 1;
+    termOrderCount.set(term, order);
+    newSlots.push({
+      id: `gen-slot-${newSlots.length + 1}`,
+      requirementId: item.def.id,
+      section: item.def.section,
+      boxLabel: item.def.label,
+      poolKeys: [...(item.def.poolKeys ?? [])],
+      defaultCourse: null,
+      defaultTerm: term,
+      order,
+    });
+  });
+
+  REQUIREMENTS.splice(0, REQUIREMENTS.length, ...defs);
+  for (const key of Object.keys(REQUIREMENT_BY_ID)) delete REQUIREMENT_BY_ID[key];
+  for (const def of defs) REQUIREMENT_BY_ID[def.id] = def;
+
+  SLOT_DEFS.splice(0, SLOT_DEFS.length, ...newSlots);
+  for (const key of Object.keys(SLOT_BY_ID)) delete SLOT_BY_ID[key];
+  for (const def of newSlots) SLOT_BY_ID[def.id] = def;
+
+  for (const key of Object.keys(TAKEN_LABELS)) delete TAKEN_LABELS[key];
+  for (const t of taken) {
+    const labels: LabelInfo[] = [];
+    for (const def of defs) {
+      if (labels.length >= 2) break;
+      const allowed = new Set(unionPools(def.poolKeys ?? [], AUDIT));
+      if (!allowed.has(t.code)) continue;
+      if (labels.some((l) => l.text === def.label && l.section === def.section)) continue;
+      labels.push({ text: def.label, section: def.section });
+    }
+    if (labels.length > 0) TAKEN_LABELS[t.code] = labels;
+  }
+
+  SECTION_META.lided = { label: "Lib Ed", blurb: "Liberal education requirements" };
+  SECTION_META.major = {
+    label: /\bminor\b/i.test(program) && !/\bmajor\b/i.test(program) ? "Program" : "Major",
+    blurb: program,
+  };
+  SECTION_META.minor = { label: "Minor", blurb: program };
+  SECTION_META.support = { label: "Support", blurb: "Prior credit / free elective" };
+  activeGenericProgram = program;
+}
+
+/** Put the bundled CE + Arts curriculum definitions back in memory. */
+export function restoreBundledCurriculum(): void {
+  REQUIREMENTS.splice(0, REQUIREMENTS.length, ...(JSON.parse(JSON.stringify(BUNDLED_SNAPSHOT.requirements)) as RequirementDef[]));
+  for (const key of Object.keys(REQUIREMENT_BY_ID)) delete REQUIREMENT_BY_ID[key];
+  for (const def of REQUIREMENTS) REQUIREMENT_BY_ID[def.id] = def;
+
+  SLOT_DEFS.splice(0, SLOT_DEFS.length, ...(JSON.parse(JSON.stringify(BUNDLED_SNAPSHOT.slots)) as SlotDef[]));
+  for (const key of Object.keys(SLOT_BY_ID)) delete SLOT_BY_ID[key];
+  for (const def of SLOT_DEFS) SLOT_BY_ID[def.id] = def;
+
+  for (const key of Object.keys(TAKEN_LABELS)) delete TAKEN_LABELS[key];
+  Object.assign(TAKEN_LABELS, JSON.parse(JSON.stringify(BUNDLED_SNAPSHOT.takenLabels)) as Record<string, LabelInfo[]>);
+  for (const section of Object.keys(SECTION_META) as Section[]) {
+    SECTION_META[section] = { ...BUNDLED_SNAPSHOT.sectionMeta[section] };
+  }
+  activeGenericProgram = null;
 }

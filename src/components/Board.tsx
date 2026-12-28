@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DragEvent } from "react";
-import { AUDIT, SECTION_META, columnForTakenTerm } from "../lib/curriculum";
+import { AUDIT, REQUIREMENTS, SECTION_META, columnForTakenTerm, isGenericCurriculum } from "../lib/curriculum";
 import { buildBoardColumns } from "../lib/board";
 import type { BoardColumn } from "../lib/board";
 import type { PlanAction } from "../lib/state";
@@ -345,7 +345,10 @@ export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker
       </div>
 
       <div className="legend" aria-label="Legend">
-        {LEGEND_SECTIONS.map((section) => (
+        {(isGenericCurriculum()
+          ? LEGEND_SECTIONS.filter((s) => s === "support" || REQUIREMENTS.some((r) => r.section === s))
+          : LEGEND_SECTIONS
+        ).map((section) => (
           <span className="legend-item" key={section}>
             <span className={`legend-dot section-bg-${section}`} />
             {SECTION_META[section].label}

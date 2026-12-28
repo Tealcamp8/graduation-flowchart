@@ -180,8 +180,8 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
             </span>
             <h2 id="apas-title">Load APAS reports in your browser</h2>
             <p className="picker-desc">
-              Upload the <strong>Audit Results</strong> PDFs (major and minor), or paste the report text. Reading uses
-              plain rules in this page — no AI and no server. Files stay in your browser.
+              Upload an <strong>Audit Results</strong> PDF for any degree program or minor, or paste the report text.
+              Reading uses plain rules in this page — no AI and no server. Files stay in your browser.
             </p>
             <p className="apas-current">
               {override
@@ -213,8 +213,8 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
               <div className="apas-drop-text">
                 <strong>Drop APAS PDF files here</strong>
                 <span>
-                  You can select both the Computer Engineering BSCpE report and the Arts in Media Minor report at the
-                  same time.
+                  Any major or minor Audit Results report works. You can also select a major report and a minor report
+                  together.
                 </span>
               </div>
               <button
@@ -277,12 +277,16 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                 <ul className="apas-source-list" aria-label="Parsed APAS reports">
                   {sources.map(({ id, name, report }) => (
                     <li key={id} className="apas-source" data-kind={report.kind}>
-                      <span className={`apas-kind apas-kind-${report.kind}`}>{report.kind === "major" ? "Major" : "Minor"}</span>
+                      <span className={`apas-kind apas-kind-${report.kind}`}>
+                        {report.format === "generic" ? (report.kind === "major" ? "Program" : "Minor") : report.kind === "major" ? "Major" : "Minor"}
+                      </span>
                       <div className="apas-source-main">
                         <strong>{report.program}</strong>
                         <span>
                           {name} · {report.taken.length} taken course{report.taken.length === 1 ? "" : "s"} ·{" "}
-                          {Object.keys(report.pools).length} course list{Object.keys(report.pools).length === 1 ? "" : "s"}
+                          {report.format === "generic"
+                            ? `${report.requirements?.length ?? 0} requirement${report.requirements?.length === 1 ? "" : "s"}`
+                            : `${Object.keys(report.pools).length} course list${Object.keys(report.pools).length === 1 ? "" : "s"}`}
                         </span>
                         {report.warnings.map((w) => (
                           <span className="apas-warning" key={w}>
@@ -317,9 +321,11 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                 </label>
               )}
               <p className="seed-hint">
-                Applying replaces taken courses and course lists for the report kinds shown above; the other kind stays
-                as it is now. Planned copies of courses that are now taken are removed automatically. Course titles,
-                credits and offering terms come from the bundled UMD catalog.
+                Applying replaces the taken courses and requirement lists with the reports shown above. A generic
+                program report replaces the whole active curriculum and resets the plan to empty requirement boxes;
+                for the bundled Computer Engineering + Arts minor layout, uploading one kind updates that kind and
+                keeps the other, and planned copies of courses that are now taken are removed automatically. Course
+                titles, credits and offering terms come from the bundled UMD catalog.
               </p>
             </section>
           )}
