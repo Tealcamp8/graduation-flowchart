@@ -120,7 +120,7 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
       if (target.kind === "slot") nextState = planReducer(state, { type: "fillSlot", slotId: target.slotId, code });
       else nextState = planReducer(state, { type: "addExtra", code, term: target.term });
 
-      const nextEval = evaluatePlan(nextState, AUDIT);
+      const nextEval = evaluatePlan(nextState);
       const uid =
         target.kind === "slot"
           ? `slot:${target.slotId}`

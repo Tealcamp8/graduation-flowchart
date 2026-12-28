@@ -270,11 +270,41 @@ MANUAL_CATALOG = {
                   "desc": "Taken course from the APAS report (P subject is after MBA in the truncated catalog export)."},
 }
 
-# Codes that appear in APAS option pools but refer to special-study or
-# multi-listed entries that have no plain course number.
-POOL_ALIASES = {
-    "FAART": None,
-}
+# Pool keys the web app reads for each report. If a PDF/HTML parse does not
+# produce them, the input layout or program is wrong, so fail with a clear
+# error instead of silently writing an incomplete audit.json.
+REQUIRED_CE_POOLS = [
+    "ORALCOMM:0", "WRIT:0", "RACEJUST:0", "FINEARTS2:0", "FINEARTS2:1",
+    "HUMAN:0", "SOCSCI:0", "CULTDIV:0", "NATSCI2:0", "NATSCILAB:0",
+    "MCOR2CPE:0", "MCOR3CPE:0", "MCOR4CPE:0", "MCOR4CPE:1", "MCOR5CPE:0",
+    "MFND4CPE:0", "MFND5CPE:0", "MFND6CPE:0", "MELE-CPE:0", "MELE-CPE:1",
+    "MELE-CPE:2", "MADV-3130:0",
+]
+REQUIRED_ART_POOLS = ["NCOREARTM:0", "NELE1ARTM:0", "NELE2ARTM:0", "NRES-ARTM:0"]
+
+
+def check_apas(page: dict, label: str, required_pools: list[str], taken_key: str) -> None:
+    reqs = page.get("requirements", {})
+    problems: list[str] = []
+    if not reqs:
+        problems.append("no requirements found")
+    pool_keys = {
+        f"{rname}:{idx}"
+        for rname, req in reqs.items()
+        for idx, _pool in enumerate(req.get("pools", []))
+    }
+    missing = [key for key in required_pools if key not in pool_keys]
+    if missing:
+        problems.append("missing course pools: " + ", ".join(missing))
+    taken = reqs.get(taken_key, {}).get("courses", [])
+    if not taken:
+        problems.append(f"no course rows found for the {taken_key} table")
+    if problems:
+        raise SystemExit(
+            f"error: could not read the expected requirements from {label}:\n  - "
+            + "\n  - ".join(problems)
+            + "\nCheck that the file is a complete APAS audit report for the expected program (HTML export or PDF)."
+        )
 
 
 def main() -> int:
@@ -292,6 +322,9 @@ def main() -> int:
 
     ce = parse_apas(abspath(args.ce))
     art = parse_apas(abspath(args.art)) if os.path.exists(abspath(args.art)) else None
+    check_apas(ce, os.path.basename(ce["path"]), REQUIRED_CE_POOLS, "NEEDTOTHR")
+    if art:
+        check_apas(art, os.path.basename(art["path"]), REQUIRED_ART_POOLS, "NCOREARTM")
     catalog = parse_catalog(abspath(args.catalog))
 
     # apply manual catalog entries where the export is missing or thin

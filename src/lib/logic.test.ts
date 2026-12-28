@@ -3,7 +3,7 @@ import { buildBoardColumns, hiddenSlotCount } from "./board";
 import { REQUIREMENTS, SLOT_DEFS, courseInfo, slotAllowedCodes, SLOT_BY_ID } from "./curriculum";
 import { buildPlaced } from "./coverage";
 import { planReducer, createDefaultState } from "./state";
-import { evaluatePlan } from "./validate";
+import { evaluatePlan, offeringAllowsTerm } from "./validate";
 import type { PlanAction } from "./state";
 
 function apply(state: ReturnType<typeof createDefaultState>, ...actions: PlanAction[]) {
@@ -190,6 +190,39 @@ describe("choice boxes and requirement coverage", () => {
     const filled = apply(createDefaultState(), { type: "hideSlot", slotId: "ethics" });
     expect(hiddenSlotCount(filled)).toBe(0);
   });
+
+  test("outer-box 'also' chips come from coverage, so they follow the chosen course", () => {
+    const state = createDefaultState();
+    const ev = evaluatePlan(state);
+    const labels = (uid: string) => (ev.alsoByUid[uid] ?? []).map((t) => `${t.section}:${t.label}`);
+    expect(labels("slot:ethics")).toEqual(["lided:Humanities"]);
+    expect(labels("slot:econ")).toEqual(["lided:2nd Social Sciences"]);
+    expect(labels("slot:minor-core-art1900")).toEqual(["lided:Fine Arts"]);
+    expect(labels("slot:minor-inter-comm3520")).toEqual([]);
+
+    // PHIL 3222 does not cover Humanities, so the chip must disappear.
+    const swapped = apply(state, { type: "fillSlot", slotId: "ethics", code: "PHIL 3222" });
+    expect(evaluatePlan(swapped).alsoByUid["slot:ethics"]).toBeUndefined();
+
+    // CS 3111 also appears in the Humanities pool, so it gets the chip instead.
+    const cs = apply(state, { type: "fillSlot", slotId: "ethics", code: "CS 3111" });
+    expect((evaluatePlan(cs).alsoByUid["slot:ethics"] ?? []).map((t) => t.label)).toContain("Humanities");
+  });
+
+  test("an open choice box blocks feasibility even when an extra course covers the requirement", () => {
+    const base = apply(createDefaultState(), { type: "clearSlot", slotId: "le-oral" });
+    const covered = apply(base, { type: "addExtra", code: "COMM 1112", term: "F2030" });
+    const ev = evaluatePlan(covered);
+    expect(ev.unmet).toEqual([]);
+    expect(ev.errors).toEqual([]);
+    expect(ev.openBoxes).toBe(1);
+    expect(ev.feasible).toBe(false);
+
+    const hidden = apply(covered, { type: "hideSlot", slotId: "le-oral" });
+    const ev2 = evaluatePlan(hidden);
+    expect(ev2.openBoxes).toBe(0);
+    expect(ev2.feasible).toBe(true);
+  });
 });
 
 describe("scheduling validation", () => {
@@ -211,6 +244,33 @@ describe("scheduling validation", () => {
     // PHYS 2015 is in progress in Spring 2027, so EE 2006 in Fall 2027 is fine.
     const good = evaluatePlan(createDefaultState());
     expect(good.errors.filter((e) => e.kind === "prereq")).toEqual([]);
+  });
+
+  test("catalog Odd/Even Year rules are checked against the term year", () => {
+    expect(offeringAllowsTerm("Fall Odd Year", "F2028")).toBe(false);
+    expect(offeringAllowsTerm("Fall Odd Year", "F2029")).toBe(true);
+    expect(offeringAllowsTerm("Fall Even, Spring Odd Year", "F2028")).toBe(true);
+    expect(offeringAllowsTerm("Fall Even, Spring Odd Year", "F2029")).toBe(false);
+    expect(offeringAllowsTerm("Fall Even, Spring Odd Year", "SP2029")).toBe(true);
+    expect(offeringAllowsTerm("Fall Even, Spring Odd Year", "SP2028")).toBe(false);
+    expect(offeringAllowsTerm("Fall Even, Spr & Summer Odd Yr", "SU2029")).toBe(true);
+    expect(offeringAllowsTerm("Fall Even, Spr & Summer Odd Yr", "SU2028")).toBe(false);
+    expect(offeringAllowsTerm("Fall Even, Summer Odd Year", "SU2028")).toBe(false);
+    expect(offeringAllowsTerm("Every Fall, Spring & Summer", "SU2028")).toBe(true);
+    expect(offeringAllowsTerm("Periodic Fall & Spring", "SP2029")).toBe(true);
+    expect(offeringAllowsTerm("Periodic Fall & Spring", "SU2029")).toBe(false);
+    expect(offeringAllowsTerm("Check catalog", "F2029")).toBeNull();
+  });
+
+  test("a Fall-Odd-Year course placed in an even year is flagged, in an odd year it is not", () => {
+    const even = apply(createDefaultState(), { type: "addExtra", code: "AMIN 1606", term: "F2028" });
+    expect(
+      evaluatePlan(even).errors.some((e) => e.kind === "offering" && e.message.includes("AMIN 1606") && e.message.includes("Fall Odd Year")),
+    ).toBe(true);
+    const odd = apply(createDefaultState(), { type: "addExtra", code: "AMIN 1606", term: "F2029" });
+    expect(
+      evaluatePlan(odd).errors.some((e) => e.kind === "offering" && e.message.includes("AMIN 1606")),
+    ).toBe(false);
   });
 
   test("moving a Fall-only course to spring flags the offering term", () => {

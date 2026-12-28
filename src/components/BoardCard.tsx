@@ -1,6 +1,7 @@
 import type { DragEvent, MouseEvent } from "react";
 import { SECTION_META, courseInfo, creditsOf, takenLabels } from "../lib/curriculum";
 import type { SlotDef } from "../lib/curriculum";
+import type { AlsoTag } from "../lib/coverage";
 import { prereqText } from "../lib/prereqs";
 import { apasTermToId, termLabel, termShort } from "../lib/terms";
 import type { PlanIssue, TakenCourse } from "../lib/types";
@@ -50,6 +51,7 @@ interface PlannedCardProps {
   code: string;
   term: string;
   slot?: SlotDef;
+  also: AlsoTag[];
   issues: PlanIssue[];
   dragging: boolean;
   focused: boolean;
@@ -68,6 +70,7 @@ export function PlannedCard({
   code,
   term,
   slot,
+  also,
   issues,
   dragging,
   focused,
@@ -105,9 +108,9 @@ export function PlannedCard({
       <div className="req-legend">
         <span className="req-dot" aria-hidden="true" />
         <span className="req-legend-text">{legend}</span>
-        {slot?.also?.map((a) => (
-          <span className="also-tag" key={`${a.section}-${a.boxLabel}`}>
-            + {SECTION_META[a.section].label} · {a.boxLabel}
+        {also.map((a) => (
+          <span className="also-tag" key={`${a.section}-${a.label}`}>
+            + {SECTION_META[a.section].label} · {a.label}
           </span>
         ))}
       </div>

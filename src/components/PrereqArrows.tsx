@@ -13,6 +13,7 @@ interface EdgeGeometry {
   id: string;
   d: string;
   status: PrereqEdge["status"];
+  concurrent: boolean;
   hi: boolean;
   fromCode: string;
   toCode: string;
@@ -134,6 +135,7 @@ export function PrereqArrows({ edges, focusUid, showHistory, layoutKey }: Prereq
         id: edge.id,
         d: edgePath(a, b),
         status: edge.status,
+        concurrent: edge.concurrent,
         hi,
         fromCode: edge.fromCode,
         toCode: edge.toCode,
@@ -173,7 +175,7 @@ export function PrereqArrows({ edges, focusUid, showHistory, layoutKey }: Prereq
           <path
             key={g.id}
             d={g.d}
-            className={`edge edge-${g.status} ${g.hi ? "edge-hi" : ""} ${hasFocus && !g.hi ? "edge-dim" : ""}`}
+            className={`edge edge-${g.status} ${g.concurrent ? "edge-concurrent" : ""} ${g.hi ? "edge-hi" : ""} ${hasFocus && !g.hi ? "edge-dim" : ""}`}
             markerEnd={`url(#gf-arrow-${g.status})`}
             data-from={g.fromCode}
             data-to={g.toCode}

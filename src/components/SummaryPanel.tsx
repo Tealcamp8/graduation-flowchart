@@ -1,8 +1,9 @@
-import { REQUIREMENTS, SECTION_META, SLOT_DEFS } from "../lib/curriculum";
+import { REQUIREMENTS, SECTION_META } from "../lib/curriculum";
 import type { PlanAction } from "../lib/state";
 import { termLabel } from "../lib/terms";
 import type { PlanState, Section } from "../lib/types";
 import type { PlanEvaluation } from "../lib/validate";
+import { ISSUE_LABELS } from "../lib/validate";
 import { hiddenSlotCount } from "../lib/board";
 import { CheckIcon, CircleIcon, WarningIcon } from "./icons";
 
@@ -17,12 +18,8 @@ const SECTION_ORDER: Section[] = ["lided", "major", "minor", "support"];
 export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps) {
   const degreeResults = evaluation.requirements.filter((r) => r.def.section !== "support");
   const degreeMet = degreeResults.filter((r) => r.satisfied).length;
-  const openBoxes = SLOT_DEFS.filter((def) => {
-    const st = state.slots[def.id];
-    return Boolean(st && !st.hidden && st.course === null);
-  }).length;
   const hiddenCount = hiddenSlotCount(state);
-  const { feasible, unmet, errors, warnings, plannedCredits, lastPlannedTerm, requirements } = evaluation;
+  const { feasible, unmet, errors, warnings, plannedCredits, lastPlannedTerm, requirements, openBoxes } = evaluation;
   const target = state.inputs.expectedFinal;
   const degreeUnmet = unmet.filter((r) => r.def.section !== "support");
 
@@ -53,6 +50,12 @@ export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps)
                 {errors.length > 0 && (
                   <>
                     <strong>{errors.length}</strong> scheduling issue{errors.length === 1 ? "" : "s"}
+                  </>
+                )}
+                {(degreeUnmet.length > 0 || errors.length > 0) && openBoxes > 0 && " · "}
+                {openBoxes > 0 && (
+                  <>
+                    <strong>{openBoxes}</strong> choice box{openBoxes === 1 ? "" : "es"} still open
                   </>
                 )}
               </>
@@ -109,7 +112,7 @@ export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps)
           <ul className="issue-list">
             {[...errors, ...warnings].map((issue) => (
               <li key={issue.id} className={`issue-item ${issue.severity}`}>
-                <span className="issue-kind">{issueLabel(issue.kind)}</span>
+                <span className="issue-kind">{ISSUE_LABELS[issue.kind]?.summary ?? "Note"}</span>
                 <span className="issue-msg">{issue.message}</span>
               </li>
             ))}
@@ -201,23 +204,3 @@ export function SummaryPanel({ state, evaluation, dispatch }: SummaryPanelProps)
   );
 }
 
-function issueLabel(kind: string): string {
-  switch (kind) {
-    case "prereq":
-      return "Prereq";
-    case "offering":
-      return "Offering";
-    case "target":
-      return "Target";
-    case "credits":
-      return "Credits";
-    case "summer":
-      return "Summer";
-    case "duplicate":
-      return "Duplicate";
-    case "unknown":
-      return "Data";
-    default:
-      return "Note";
-  }
-}

@@ -1,14 +1,10 @@
-import {
-  AUDIT,
-  REQUIREMENTS,
-  SLOT_BY_ID,
-  creditsOf,
-} from "./curriculum";
-import { buildPlaced, evaluateRequirements } from "./coverage";
-import type { PlacedCourse, PlacedIndex, RequirementResult } from "./coverage";
+import { AUDIT, SLOT_DEFS, creditsOf } from "./curriculum";
+import { buildPlaced, computeAlsoTags, evaluateRequirements } from "./coverage";
+import type { AlsoTag, PlacedCourse, PlacedIndex, RequirementResult } from "./coverage";
 import { PREREQS } from "./prereqs";
 import { parseTerm, termIndex, termLabel } from "./terms";
-import type { AuditData, EdgeStatus, PlanIssue, PlanState, PrereqEdge } from "./types";
+import type { Season } from "./terms";
+import type { EdgeStatus, PlanIssue, PlanState, PrereqEdge } from "./types";
 
 export interface PlanEvaluation {
   requirements: RequirementResult[];
@@ -17,7 +13,11 @@ export interface PlanEvaluation {
   errors: PlanIssue[];
   warnings: PlanIssue[];
   edges: PrereqEdge[];
-  /** True when every requirement is met and no blocking issue exists. */
+  /** Empty, visible choice boxes that still wait for a course. */
+  openBoxes: number;
+  /** Extra requirement tags ("also" chips) per planned card uid, from coverage. */
+  alsoByUid: Record<string, AlsoTag[]>;
+  /** True when every requirement is met, no blocking issue exists and no choice box is open. */
   feasible: boolean;
   /** Latest term that contains a planned course (null if no courses are planned). */
   lastPlannedTerm: string | null;
@@ -42,12 +42,6 @@ function groupPlannedByTerm(placed: PlacedIndex): Map<string, PlacedCourse[]> {
     else map.set(p.term, [p]);
   }
   return map;
-}
-
-export function plannedCreditsForTerm(placed: PlacedIndex, term: string): number {
-  return placed.planned
-    .filter((p) => p.term === term)
-    .reduce((sum, p) => sum + creditsOf(p.code), 0);
 }
 
 export function buildEdges(placed: PlacedIndex): PrereqEdge[] {
@@ -88,11 +82,52 @@ export function buildEdges(placed: PlacedIndex): PrereqEdge[] {
   return edges;
 }
 
-function buildIssues(
-  state: PlanState,
-  placed: PlacedIndex,
-  audit: AuditData,
-): PlanIssue[] {
+// Catalog offering labels use both full and short season names and may attach
+// an odd/even-year rule to one season or to a "&"-group (e.g. "Fall Even, Spr &
+// Summer Odd Yr" = Fall even years; Spring and Summer odd years).
+const OFFERING_SEASONS: Record<string, Season> = {
+  fall: "F",
+  spring: "SP",
+  spr: "SP",
+  summer: "SU",
+};
+
+export interface OfferingWindow {
+  season: Season;
+  parity: "any" | "odd" | "even";
+}
+
+export function parseOffering(offered: string): OfferingWindow[] {
+  const out: OfferingWindow[] = [];
+  for (const clause of offered.split(",")) {
+    const lower = clause.toLowerCase();
+    const parity: OfferingWindow["parity"] = /\bodd\b/.test(lower) ? "odd" : /\beven\b/.test(lower) ? "even" : "any";
+    for (const m of lower.matchAll(/\b(fall|spring|spr|summer)\b/g)) {
+      const season = OFFERING_SEASONS[m[1]];
+      if (!out.some((w) => w.season === season)) out.push({ season, parity });
+    }
+  }
+  return out;
+}
+
+/**
+ * True/false when the catalog label tells us whether the course runs in this
+ * term; null when the label has no usable annual pattern ("Check catalog").
+ */
+export function offeringAllowsTerm(offered: string, term: string): boolean | null {
+  const label = offered.trim();
+  if (!label || /unknown|check catalog/i.test(label)) return null;
+  const windows = parseOffering(label);
+  if (windows.length === 0) return null;
+  const { season, year } = parseTerm(term);
+  const match = windows.find((w) => w.season === season);
+  if (!match) return false;
+  if (match.parity === "any") return true;
+  const odd = year % 2 === 1;
+  return match.parity === "odd" ? odd : !odd;
+}
+
+function buildIssues(state: PlanState, placed: PlacedIndex): PlanIssue[] {
   const issues: PlanIssue[] = [];
   const { inputs } = state;
 
@@ -201,16 +236,10 @@ function buildIssues(
 
   // ---- Offering terms ----------------------------------------------------
   for (const course of placed.planned) {
-    const info = audit.catalog[course.code];
+    const info = AUDIT.catalog[course.code];
     if (!info || typeof info.credits !== "number") continue;
     const offered = info.offered.trim();
-    if (!offered || /unknown|check catalog/i.test(offered)) continue;
-    const seasonName = parseTerm(course.term).season === "SU"
-      ? "Summer"
-      : parseTerm(course.term).season === "SP"
-        ? "Spring"
-        : "Fall";
-    if (!offered.includes(seasonName)) {
+    if (offeringAllowsTerm(offered, course.term) === false) {
       issues.push({
         id: `offering:${course.uid}`,
         severity: "error",
@@ -241,7 +270,7 @@ function buildIssues(
     }
   }
   for (const p of placed.planned) {
-    const taken = audit.taken.find((t) => t.code === p.code);
+    const taken = AUDIT.taken.find((t) => t.code === p.code);
     if (taken) {
       issues.push({
         id: `retake:${p.uid}`,
@@ -256,7 +285,7 @@ function buildIssues(
 
   // ---- Missing catalog data (warning, does not block) --------------------
   for (const p of placed.planned) {
-    const info = audit.catalog[p.code];
+    const info = AUDIT.catalog[p.code];
     if (!info || info.credits === null || info.credits === undefined) {
       issues.push({
         id: `unknown:${p.uid}`,
@@ -272,14 +301,19 @@ function buildIssues(
   return issues;
 }
 
-export function evaluatePlan(state: PlanState, audit: AuditData = AUDIT): PlanEvaluation {
-  const placed = buildPlaced(state, audit);
-  const requirements = evaluateRequirements(state, audit, placed);
+export function evaluatePlan(state: PlanState): PlanEvaluation {
+  const placed = buildPlaced(state);
+  const requirements = evaluateRequirements(state, placed);
   const unmet = requirements.filter((r) => !r.satisfied);
-  const issues = buildIssues(state, placed, audit);
+  const issues = buildIssues(state, placed);
   const errors = issues.filter((i) => i.severity === "error");
   const warnings = issues.filter((i) => i.severity === "warning");
   const edges = buildEdges(placed);
+  const alsoByUid = computeAlsoTags(state, placed, requirements);
+  const openBoxes = SLOT_DEFS.filter((def) => {
+    const st = state.slots[def.id];
+    return Boolean(st && !st.hidden && st.course === null);
+  }).length;
 
   const plannedCredits = placed.planned.reduce((sum, p) => sum + creditsOf(p.code), 0);
   const plannedCreditsByTerm: Record<string, number> = {};
@@ -303,7 +337,9 @@ export function evaluatePlan(state: PlanState, audit: AuditData = AUDIT): PlanEv
     errors,
     warnings,
     edges,
-    feasible: unmet.length === 0 && errors.length === 0,
+    openBoxes,
+    alsoByUid,
+    feasible: unmet.length === 0 && errors.length === 0 && openBoxes === 0,
     lastPlannedTerm,
     plannedCredits,
     plannedCreditsByTerm,
@@ -311,26 +347,18 @@ export function evaluatePlan(state: PlanState, audit: AuditData = AUDIT): PlanEv
   };
 }
 
+/** One label table for issue kinds: `short` for card chips, `summary` for the issue list. */
+export const ISSUE_LABELS: Record<PlanIssue["kind"], { short: string; summary: string }> = {
+  prereq: { short: "Prerequisite", summary: "Prereq" },
+  offering: { short: "Offering", summary: "Offering" },
+  target: { short: "After target", summary: "Target" },
+  credits: { short: "Credit limit", summary: "Credits" },
+  summer: { short: "Summer off", summary: "Summer" },
+  duplicate: { short: "Duplicate", summary: "Duplicate" },
+  unknown: { short: "No catalog data", summary: "Data" },
+};
+
 /** Convenience: short label for an issue kind, used on card badges. */
 export function issueShortLabel(kind: PlanIssue["kind"]): string {
-  switch (kind) {
-    case "prereq":
-      return "Prerequisite";
-    case "offering":
-      return "Offering";
-    case "target":
-      return "After target";
-    case "credits":
-      return "Credit limit";
-    case "summer":
-      return "Summer off";
-    case "duplicate":
-      return "Duplicate";
-    case "unknown":
-      return "No catalog data";
-  }
-}
-
-export function requirementLabelForSlot(requirementId: string): string {
-  return REQUIREMENTS.find((r) => r.id === requirementId)?.label ?? SLOT_BY_ID[requirementId]?.boxLabel ?? requirementId;
+  return ISSUE_LABELS[kind]?.short ?? "Note";
 }

@@ -295,11 +295,6 @@ export const REQUIREMENT_BY_ID: Record<string, RequirementDef> = Object.fromEntr
 // Template slots: one card per course in the recommended 7-semester plan.
 // The outer box shows the requirement the course is planned for.
 // ---------------------------------------------------------------------------
-export interface SlotAlso {
-  section: Section;
-  boxLabel: string;
-}
-
 export interface SlotDef {
   id: string;
   requirementId: string;
@@ -314,8 +309,6 @@ export interface SlotDef {
   excludeSubjects?: string[];
   defaultCourse: string;
   defaultTerm: string;
-  /** Extra requirement labels shown on the outer box for double-duty courses. */
-  also?: SlotAlso[];
   /** Small helper line shown in the picker / empty box. */
   note?: string;
   /** Slots that share a special rule (currently the two senior-design slots). */
@@ -542,7 +535,6 @@ export const SLOT_DEFS: SlotDef[] = [
     poolKeys: ["MFND5CPE:0"],
     defaultCourse: "ECON 1022",
     defaultTerm: "F2029",
-    also: [{ section: "lided", boxLabel: "2nd Social Sciences" }],
     order: 5,
   },
   // Spring 2030
@@ -585,7 +577,6 @@ export const SLOT_DEFS: SlotDef[] = [
     poolKeys: ["NCOREARTM:0"],
     defaultCourse: "ART 1900",
     defaultTerm: "SP2030",
-    also: [{ section: "lided", boxLabel: "Fine Arts" }],
     order: 4,
   },
   {
@@ -617,7 +608,6 @@ export const SLOT_DEFS: SlotDef[] = [
     poolKeys: ["MFND6CPE:0"],
     defaultCourse: "PHIL 3242",
     defaultTerm: "F2030",
-    also: [{ section: "lided", boxLabel: "Humanities" }],
     order: 2,
   },
   {

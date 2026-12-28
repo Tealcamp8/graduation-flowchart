@@ -53,12 +53,13 @@ Plan inputs (top of the page):
 
 1. Prerequisite order and concurrency (including "or" options and min-credit rules such as WRIT 3130 and CS 3111 needing 60 credits).
 2. Missing prerequisites (on or before the dependent term).
-3. Offering terms from the catalog ("Every Fall", "Every Spring", "Periodic …").
+3. Offering terms from the catalog ("Every Fall", "Every Spring", "Periodic …", plus Odd/Even Year rules such as "Fall Odd Year" or "Fall Even, Spr & Summer Odd Yr").
 4. Credit cap per future term.
 5. Terms placed after the expected final semester.
 6. Summer classes while summer terms are off.
 7. Duplicate or retaken courses.
 8. Courses with no catalog metadata (warning only).
+9. Open choice boxes: a plan is feasible only when every requirement is met, no issue blocks it, and no dotted choice box is still open.
 
 ---
 
@@ -77,7 +78,7 @@ bun run dev        # http://127.0.0.1:5173
 | `bun run dev` | Start the Vite dev server on 127.0.0.1 |
 | `bun run build` | Type-check (`tsc --noEmit`) and build `dist/` |
 | `bun run preview` | Serve the production build locally |
-| `bun test` | Run the logic and serialization tests (31 tests) |
+| `bun test` | Run the logic and serialization tests (35 tests) |
 | `bun run typecheck` | Type-check only |
 | `bun run data` | Rebuild `src/data/audit.json` from APAS reports |
 
@@ -127,7 +128,8 @@ How it works, with no AI:
 2. **PDF input:** `scripts/apas_pdf.py` runs `pdftotext -layout` and parses text blocks: `Requirement: <title>`, `Select from:` lists, and course rows (`Term Course Credit Grade Status Title`). Requirement titles map to the same keys as the HTML `rname` values. `pdftotext` comes from poppler-utils (`apt install poppler-utils`, `brew install poppler`).
 3. Pools are normalized to `DEPT 1234` codes. Taken courses come from the degree-applicable credits table (major) and the minor Core table.
 4. `MANUAL_CATALOG` in `build-data.py` fills a few courses missing from the truncated catalog export (WRIT 1120/3130, STAT 3611, PHIL 3222/3242/3325, PHYS 2013–2016, CD 4222, POL 1011).
-5. Output: `src/data/audit.json` with `taken` (20), `pools` (26 lists, 475 slots, 411 unique courses), `requirementsSummary`, `catalog` (1,822 entries) and `meta`.
+5. A sanity check stops with a clear error if the expected pools or course tables are missing, so a wrong or unreadable file does not silently produce an incomplete `audit.json`.
+6. Output: `src/data/audit.json` with `taken` (20), `pools` (26 lists, 475 slots, 411 unique courses), `requirementsSummary`, `catalog` (1,822 entries) and `meta`.
 
 **Parity check:** building from PDFs generated from the sample APAS reports gives the same 20 taken courses (terms, credits, grades, in-progress flags), the same 26 pool keys with identical course sets, and the same catalog as the HTML path. The repo ships the HTML-derived `src/data/audit.json`.
 
@@ -152,7 +154,7 @@ Notes:
 | `src/lib/board.ts` | Builds the semester columns shown on the board |
 | `src/lib/serialize.ts` | Seed encode/decode, plan file export/import, storage JSON |
 
-Double-duty courses are handled globally: a course placed once can satisfy several requirements at the same time, and each affected frame shows the shared "also" chip. Senior Design is special-cased: EE 4951 hides the EE 4899 + EE 4999 slots, and clearing it restores them.
+Double-duty courses are handled globally: a course placed once can satisfy several requirements at the same time. The small "also" chips on the outer boxes are derived from the coverage result, so they change with the chosen course (for example PHIL 3242 covers Humanities, but PHIL 3222 does not). Senior Design is special-cased: EE 4951 hides the EE 4899 + EE 4999 slots, and clearing it restores them.
 
 ---
 
@@ -182,7 +184,7 @@ graduation-flowchart/
 
 ## Tests
 
-`bun test` runs 31 tests in `src/lib/logic.test.ts` and `src/lib/serialize.test.ts`. They cover requirement coverage, double-duty courses, the default plan (105 credits, 7 terms, 34 edges), clearing slots, prerequisite violations, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility.
+`bun test` runs 35 tests in `src/lib/logic.test.ts` and `src/lib/serialize.test.ts`. They cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility.
 
 ---
 

@@ -117,7 +117,7 @@ function SemesterColumn({
       }
     : {};
 
-  const dropHint = column.kind === "transfer" ? "Earned before UMD" : "Completed";
+  const toggleFocus = (uid: string | null) => onToggleFocus(focusUid === uid ? null : uid);
 
   return (
     <section className={classes} aria-label={`${column.title} semester`} {...dragProps}>
@@ -149,7 +149,7 @@ function SemesterColumn({
       <div className="col-cards">
         {takenCards.map((taken) => {
           const uid = `taken:${taken.code}`;
-          return <LockedCard key={uid} taken={taken} focused={relatedUids.has(uid)} onToggleFocus={onToggleFocus} />;
+          return <LockedCard key={uid} taken={taken} focused={relatedUids.has(uid)} onToggleFocus={toggleFocus} />;
         })}
 
         {isFuture &&
@@ -176,12 +176,13 @@ function SemesterColumn({
                 slot={slot}
                 code={st.course}
                 term={st.term}
+                also={evaluation.alsoByUid[uid] ?? []}
                 issues={issuesByUid.get(uid) ?? []}
                 dragging={dragging?.kind === "slot" && dragging.id === slot.id}
                 focused={relatedUids.has(uid)}
                 canMoveLeft={Boolean(prevTerm)}
                 canMoveRight={Boolean(nextTerm)}
-                onToggleFocus={(id) => onToggleFocus(focusUid === id ? null : id)}
+                onToggleFocus={toggleFocus}
                 onDragStart={(event) => onDragStart(event, { kind: "slot", id: slot.id })}
                 onDragEnd={onDragEnd}
                 onMove={(dir) => {
@@ -205,12 +206,13 @@ function SemesterColumn({
                 uid={uid}
                 code={extra.code}
                 term={extra.term}
+                also={evaluation.alsoByUid[uid] ?? []}
                 issues={issuesByUid.get(uid) ?? []}
                 dragging={dragging?.kind === "extra" && dragging.id === extra.id}
                 focused={relatedUids.has(uid)}
                 canMoveLeft={Boolean(prevTerm)}
                 canMoveRight={Boolean(nextTerm)}
-                onToggleFocus={(id) => onToggleFocus(focusUid === id ? null : id)}
+                onToggleFocus={toggleFocus}
                 onDragStart={(event) => onDragStart(event, { kind: "extra", id: extra.id })}
                 onDragEnd={onDragEnd}
                 onMove={(dir) => {
@@ -238,7 +240,7 @@ function SemesterColumn({
             <PlusIcon size={14} /> Add course
           </button>
           {column.slots.length === 0 && extras.length === 0 && (
-            <p className="col-drop-hint">{dragging ? "Drop here" : `${dropHint === "Completed" ? "Empty term" : dropHint}`}</p>
+            <p className="col-drop-hint">{dragging ? "Drop here" : "Empty term"}</p>
           )}
         </div>
       )}
@@ -366,6 +368,13 @@ export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker
           </svg>
           Prerequisite
         </span>
+        <span className="legend-item">
+          <svg width="34" height="12" aria-hidden="true" className="legend-arrow">
+            <line x1="1" y1="6" x2="26" y2="6" className="legend-arrow-line dashed" />
+            <path d="M25,2 L33,6 L25,10 Z" className="legend-arrow-head" />
+          </svg>
+          Concurrent
+        </span>
       </div>
 
       <div className="board-scroll">
@@ -379,7 +388,7 @@ export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker
               issuesByUid={issuesByUid}
               focusUid={focusUid}
               relatedUids={relatedUids}
-              onToggleFocus={(uid) => onToggleFocus(focusUid === uid ? null : uid)}
+              onToggleFocus={onToggleFocus}
               onOpenPicker={onOpenPicker}
               dispatch={dispatch}
               editableTerms={editableTerms}

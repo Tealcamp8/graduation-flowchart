@@ -1105,6 +1105,10 @@ code {
   stroke-width: 1.8;
 }
 
+.legend-arrow-line.dashed {
+  stroke-dasharray: 3 3;
+}
+
 .legend-arrow-head {
   fill: var(--edge);
 }
@@ -1206,6 +1210,11 @@ code {
   stroke: var(--edge);
   stroke-width: 1.8;
   opacity: 0.75;
+}
+
+/* Concurrent prerequisites: same colour as a hard prerequisite, dashed line. */
+.edge-concurrent {
+  stroke-dasharray: 3 3;
 }
 
 .edge-history {

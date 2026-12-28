@@ -1,6 +1,7 @@
 import {
   AUDIT,
   REQUIREMENTS,
+  SLOT_BY_ID,
   SLOT_DEFS,
   TRANSFER_COLUMN,
   columnForTakenTerm,
@@ -12,7 +13,7 @@ import {
 } from "./curriculum";
 import type { RequirementDef } from "./curriculum";
 import { isTermId, termIndex } from "./terms";
-import type { AuditData, PlanState } from "./types";
+import type { PlanState, Section } from "./types";
 
 export interface PlacedCourse {
   uid: string;
@@ -61,8 +62,8 @@ const KD_BASE: { code: string; category: keyof typeof KD_POOLS }[] = [
 const EE_POOLS = { cat1: "MELE-CPE:0", cat2: "MELE-CPE:1", cat3: "MELE-CPE:2" } as const;
 const MINOR_POOLS = ["NCOREARTM:0", "NELE1ARTM:0", "NELE2ARTM:0", "NRES-ARTM:0"];
 
-export function buildPlaced(state: PlanState, audit: AuditData = AUDIT): PlacedIndex {
-  const taken: PlacedCourse[] = audit.taken.map((t) => {
+export function buildPlaced(state: PlanState): PlacedIndex {
+  const taken: PlacedCourse[] = AUDIT.taken.map((t) => {
     const col = columnForTakenTerm(t.term);
     return {
       uid: `taken:${t.code}`,
@@ -289,8 +290,7 @@ function evaluateMinorUpper(def: RequirementDef, placed: PlacedIndex): Requireme
 /** Evaluate every degree requirement against all taken + planned courses. */
 export function evaluateRequirements(
   state: PlanState,
-  audit: AuditData = AUDIT,
-  placed: PlacedIndex = buildPlaced(state, audit),
+  placed: PlacedIndex = buildPlaced(state),
 ): RequirementResult[] {
   return REQUIREMENTS.map((def) => {
     switch (def.kind) {
@@ -306,4 +306,44 @@ export function evaluateRequirements(
         return evaluateMinorUpper(def, placed);
     }
   });
+}
+
+export interface AlsoTag {
+  section: Section;
+  label: string;
+}
+
+/**
+ * Outer-box "also" chips, derived from the coverage result instead of being
+ * hard-coded on the template slot. A one-course requirement that is met by a
+ * course sitting in a different requirement's box is credited to the first
+ * such planned course, so chips stay truthful when a course is swapped.
+ */
+export function computeAlsoTags(
+  state: PlanState,
+  placed: PlacedIndex,
+  results: RequirementResult[],
+): Record<string, AlsoTag[]> {
+  const slotReq = new Map<string, string>();
+  for (const p of placed.planned) {
+    if (!p.slotId) continue;
+    const def = SLOT_BY_ID[p.slotId];
+    const st = state.slots[p.slotId];
+    if (def && st && !st.hidden) slotReq.set(p.uid, def.requirementId);
+  }
+  const out: Record<string, AlsoTag[]> = {};
+  for (const res of results) {
+    const def = res.def;
+    if (!res.satisfied || def.kind !== "pool" || (def.count ?? 1) !== 1) continue;
+    const matched = new Set(res.matched);
+    const owner = placed.planned.find(
+      (p) => slotReq.has(p.uid) && slotReq.get(p.uid) !== def.id && matched.has(p.code),
+    );
+    if (!owner) continue;
+    const list = out[owner.uid] ?? (out[owner.uid] = []);
+    if (!list.some((t) => t.section === def.section && t.label === def.label)) {
+      list.push({ section: def.section, label: def.label });
+    }
+  }
+  return out;
 }
