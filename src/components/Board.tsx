@@ -1,0 +1,405 @@
+import { useEffect, useMemo, useState } from "react";
+import type { DragEvent } from "react";
+import { AUDIT, SECTION_META, columnForTakenTerm } from "../lib/curriculum";
+import { buildBoardColumns } from "../lib/board";
+import type { BoardColumn } from "../lib/board";
+import type { PlanAction } from "../lib/state";
+import type { PlanIssue, PlanState, PickerTarget, Section } from "../lib/types";
+import type { PlanEvaluation } from "../lib/validate";
+import { ChoiceSlot } from "./ChoiceSlot";
+import { LockedCard, PlannedCard } from "./BoardCard";
+import { PrereqArrows } from "./PrereqArrows";
+import { PlusIcon } from "./icons";
+
+interface BoardProps {
+  state: PlanState;
+  evaluation: PlanEvaluation;
+  focusUid: string | null;
+  onToggleFocus: (uid: string | null) => void;
+  onOpenPicker: (target: PickerTarget) => void;
+  dispatch: (action: PlanAction) => void;
+}
+
+const LEGEND_SECTIONS: Section[] = ["lided", "major", "minor", "support"];
+
+interface ColumnProps {
+  column: BoardColumn;
+  state: PlanState;
+  evaluation: PlanEvaluation;
+  issuesByUid: Map<string, PlanIssue[]>;
+  focusUid: string | null;
+  relatedUids: Set<string>;
+  onToggleFocus: (uid: string | null) => void;
+  onOpenPicker: (target: PickerTarget) => void;
+  dispatch: (action: PlanAction) => void;
+  editableTerms: string[];
+  dragging: { kind: "slot" | "extra"; id: string } | null;
+  dragOver: boolean;
+  onDragStart: (event: DragEvent<HTMLDivElement>, payload: { kind: "slot" | "extra"; id: string }) => void;
+  onDragEnd: () => void;
+  onDragEnterColumn: (term: string) => void;
+  onDragLeaveColumn: (term: string) => void;
+  onDropColumn: (term: string) => void;
+}
+
+function SemesterColumn({
+  column,
+  state,
+  evaluation,
+  issuesByUid,
+  focusUid,
+  relatedUids,
+  onToggleFocus,
+  onOpenPicker,
+  dispatch,
+  editableTerms,
+  dragging,
+  dragOver,
+  onDragStart,
+  onDragEnd,
+  onDragEnterColumn,
+  onDragLeaveColumn,
+  onDropColumn,
+}: ColumnProps) {
+  const max = state.inputs.maxCredits;
+  const isFuture = column.kind === "future" && column.term !== null;
+  const term = column.term;
+
+  const takenCards = column.kind === "transfer" || column.kind === "history" || column.kind === "current"
+    ? AUDIT.taken.filter((t) => columnForTakenTerm(t.term) === column.id)
+    : [];
+
+  const credits = isFuture
+    ? evaluation.plannedCreditsByTerm[column.id] ?? 0
+    : takenCards.reduce((sum, t) => sum + t.credits, 0);
+  const over = isFuture && credits > max;
+  const pct = isFuture ? Math.min(100, max > 0 ? (credits / max) * 100 : 0) : 100;
+
+  const extras = isFuture ? state.extras.filter((e) => e.term === column.id) : [];
+  const hasCards = column.slots.length > 0 || extras.length > 0 || takenCards.length > 0;
+
+  const termPos = (t: string) => editableTerms.indexOf(t);
+  const moveTarget = (t: string, dir: -1 | 1): string | null => {
+    const i = termPos(t);
+    const j = i + dir;
+    return i >= 0 && j >= 0 && j < editableTerms.length ? editableTerms[j] : null;
+  };
+
+  const classes = [
+    "column",
+    `kind-${column.kind}`,
+    column.summer ? "is-summer" : "",
+    over ? "is-over" : "",
+    column.isTarget ? "is-target" : "",
+    column.afterTarget ? "is-after" : "",
+    dragOver && dragging ? "drop-target" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const dragProps = isFuture && term
+    ? {
+        onDragOver: (e: DragEvent<HTMLDivElement>) => {
+          if (!dragging) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          if (!dragOver) onDragEnterColumn(term);
+        },
+        onDragLeave: (e: DragEvent<HTMLDivElement>) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          onDragLeaveColumn(term);
+        },
+        onDrop: (e: DragEvent<HTMLDivElement>) => {
+          if (!dragging) return;
+          e.preventDefault();
+          onDropColumn(term);
+        },
+      }
+    : {};
+
+  const dropHint = column.kind === "transfer" ? "Earned before UMD" : "Completed";
+
+  return (
+    <section className={classes} aria-label={`${column.title} semester`} {...dragProps}>
+      <header className="col-head">
+        <div className="col-heading">
+          <div className="col-badges">
+            {column.kind === "current" && <span className="col-badge badge-now">Now</span>}
+            {(column.kind === "history" || column.kind === "transfer") && (
+              <span className="col-badge badge-done">{column.kind === "transfer" ? "Transfer" : "Done"}</span>
+            )}
+            {column.kind === "current" && <span className="col-badge badge-done">Locked</span>}
+            {isFuture && column.isTarget && <span className="col-badge badge-target">Target</span>}
+            {isFuture && column.afterTarget && <span className="col-badge badge-after">After target</span>}
+            {isFuture && column.summer && <span className="col-badge badge-summer">Summer</span>}
+            {isFuture && !column.isTarget && !column.afterTarget && !column.summer && (
+              <span className="col-badge badge-term">{column.subtitle}</span>
+            )}
+          </div>
+          <h3>{column.title}</h3>
+        </div>
+        <span className={`credit-pill ${over ? "over" : ""}`}>
+          {isFuture ? `${credits} / ${max} cr` : `${credits} cr`}
+        </span>
+      </header>
+      <div className="credit-bar" aria-hidden="true">
+        <span className={over ? "over" : ""} style={{ width: `${pct}%` }} />
+      </div>
+
+      <div className="col-cards">
+        {takenCards.map((taken) => {
+          const uid = `taken:${taken.code}`;
+          return <LockedCard key={uid} taken={taken} focused={relatedUids.has(uid)} onToggleFocus={onToggleFocus} />;
+        })}
+
+        {isFuture &&
+          column.slots.map((slot) => {
+            const st = state.slots[slot.id];
+            const uid = `slot:${slot.id}`;
+            if (!st) return null;
+            if (st.course === null) {
+              return (
+                <ChoiceSlot
+                  key={slot.id}
+                  slot={slot}
+                  onOpen={() => onOpenPicker({ kind: "slot", slotId: slot.id })}
+                  onHide={() => dispatch({ type: "hideSlot", slotId: slot.id })}
+                />
+              );
+            }
+            const nextTerm = moveTarget(st.term, 1);
+            const prevTerm = moveTarget(st.term, -1);
+            return (
+              <PlannedCard
+                key={slot.id}
+                uid={uid}
+                slot={slot}
+                code={st.course}
+                term={st.term}
+                issues={issuesByUid.get(uid) ?? []}
+                dragging={dragging?.kind === "slot" && dragging.id === slot.id}
+                focused={relatedUids.has(uid)}
+                canMoveLeft={Boolean(prevTerm)}
+                canMoveRight={Boolean(nextTerm)}
+                onToggleFocus={(id) => onToggleFocus(focusUid === id ? null : id)}
+                onDragStart={(event) => onDragStart(event, { kind: "slot", id: slot.id })}
+                onDragEnd={onDragEnd}
+                onMove={(dir) => {
+                  const target = moveTarget(st.term, dir);
+                  if (target) dispatch({ type: "moveSlot", slotId: slot.id, term: target });
+                }}
+                onChange={() => onOpenPicker({ kind: "slot", slotId: slot.id })}
+                onClear={() => dispatch({ type: "clearSlot", slotId: slot.id })}
+              />
+            );
+          })}
+
+        {isFuture &&
+          extras.map((extra) => {
+            const uid = `extra:${extra.id}`;
+            const prevTerm = moveTarget(extra.term, -1);
+            const nextTerm = moveTarget(extra.term, 1);
+            return (
+              <PlannedCard
+                key={extra.id}
+                uid={uid}
+                code={extra.code}
+                term={extra.term}
+                issues={issuesByUid.get(uid) ?? []}
+                dragging={dragging?.kind === "extra" && dragging.id === extra.id}
+                focused={relatedUids.has(uid)}
+                canMoveLeft={Boolean(prevTerm)}
+                canMoveRight={Boolean(nextTerm)}
+                onToggleFocus={(id) => onToggleFocus(focusUid === id ? null : id)}
+                onDragStart={(event) => onDragStart(event, { kind: "extra", id: extra.id })}
+                onDragEnd={onDragEnd}
+                onMove={(dir) => {
+                  const target = moveTarget(extra.term, dir);
+                  if (target) dispatch({ type: "moveExtra", id: extra.id, term: target });
+                }}
+                onClear={() => dispatch({ type: "removeExtra", id: extra.id })}
+              />
+            );
+          })}
+
+        {!hasCards && !isFuture && (
+          <p className="col-empty">{column.kind === "transfer" ? "No transfer credit" : "No courses"}</p>
+        )}
+      </div>
+
+      {isFuture && term && (
+        <div className="col-foot">
+          <button
+            type="button"
+            className="add-course-btn"
+            onClick={() => onOpenPicker({ kind: "extra", term })}
+            title={`Add an extra or replacement course to ${column.title}`}
+          >
+            <PlusIcon size={14} /> Add course
+          </button>
+          {column.slots.length === 0 && extras.length === 0 && (
+            <p className="col-drop-hint">{dragging ? "Drop here" : `${dropHint === "Completed" ? "Empty term" : dropHint}`}</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function Board({ state, evaluation, focusUid, onToggleFocus, onOpenPicker, dispatch }: BoardProps) {
+  const [dragging, setDragging] = useState<{ kind: "slot" | "extra"; id: string } | null>(null);
+  const [dragOverTerm, setDragOverTerm] = useState<string | null>(null);
+  const [showHistoryEdges, setShowHistoryEdges] = useState(true);
+
+  const columns = useMemo(() => buildBoardColumns(state, evaluation.placed), [state, evaluation.placed]);
+  const editableTerms = useMemo(() => columns.filter((c) => c.editable).map((c) => c.id), [columns]);
+
+  const issuesByUid = useMemo(() => {
+    const map = new Map<string, PlanIssue[]>();
+    for (const issue of evaluation.issues) {
+      // Prerequisite issues belong on the dependent course (the first uid).
+      const uids = issue.kind === "prereq" ? issue.uids?.slice(0, 1) ?? [] : issue.uids ?? [];
+      for (const uid of uids) {
+        const arr = map.get(uid);
+        if (arr) arr.push(issue);
+        else map.set(uid, [issue]);
+      }
+    }
+    return map;
+  }, [evaluation.issues]);
+
+  // Clear a stale highlight if its card disappears (cleared, removed, hidden).
+  useEffect(() => {
+    if (!focusUid) return;
+    const exists = evaluation.placed.all.some((p) => p.uid === focusUid);
+    if (!exists) onToggleFocus(null);
+  }, [focusUid, evaluation.placed, onToggleFocus]);
+
+  const relatedUids = useMemo(() => {
+    const set = new Set<string>();
+    if (!focusUid) return set;
+    set.add(focusUid);
+    for (const edge of evaluation.edges) {
+      if (edge.status === "history" && !showHistoryEdges) continue;
+      if (edge.fromUid === focusUid) set.add(edge.toUid);
+      if (edge.toUid === focusUid) set.add(edge.fromUid);
+    }
+    return set;
+  }, [focusUid, evaluation.edges, showHistoryEdges]);
+
+  const handleDragStart = (
+    event: DragEvent<HTMLDivElement>,
+    payload: { kind: "slot" | "extra"; id: string },
+  ) => {
+    setDragging(payload);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", `${payload.kind}:${payload.id}`);
+  };
+
+  const handleDragEnd = () => {
+    setDragging(null);
+    setDragOverTerm(null);
+  };
+
+  const handleDrop = (term: string) => {
+    if (dragging) {
+      if (dragging.kind === "slot") dispatch({ type: "moveSlot", slotId: dragging.id, term });
+      else dispatch({ type: "moveExtra", id: dragging.id, term });
+    }
+    setDragging(null);
+    setDragOverTerm(null);
+  };
+
+  const layoutKey = JSON.stringify({
+    slots: state.slots,
+    extras: state.extras,
+    inputs: state.inputs,
+    cols: columns.map((c) => c.id),
+  });
+
+  const historyEdgeCount = evaluation.edges.filter((e) => e.status === "history").length;
+
+  return (
+    <section className="card board-card" aria-labelledby="board-heading">
+      <div className="board-head">
+        <div>
+          <h2 id="board-heading">Interactive flow chart</h2>
+          <p className="card-sub">
+            Each column is a semester. Drag a course card to another future term (or use the arrow buttons). Locked
+            cards stay put. Arrows show prerequisites — hover or click a card to trace its arrows.
+          </p>
+        </div>
+        <label className="check-toggle" title="Show prerequisite arrows between courses you have already completed">
+          <input
+            type="checkbox"
+            checked={showHistoryEdges}
+            onChange={(e) => setShowHistoryEdges(e.target.checked)}
+          />
+          <span className="check-box" aria-hidden="true" />
+          <span>
+            History arrows <span className="muted">({historyEdgeCount})</span>
+          </span>
+        </label>
+      </div>
+
+      <div className="legend" aria-label="Legend">
+        {LEGEND_SECTIONS.map((section) => (
+          <span className="legend-item" key={section}>
+            <span className={`legend-dot section-bg-${section}`} />
+            {SECTION_META[section].label}
+          </span>
+        ))}
+        <span className="legend-sep" aria-hidden="true" />
+        <span className="legend-item">
+          <span className="legend-swatch locked-done" /> Locked · done
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch locked-ip" /> Locked · in progress
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch dotted" /> Choice box
+        </span>
+        <span className="legend-item">
+          <svg width="34" height="12" aria-hidden="true" className="legend-arrow">
+            <line x1="1" y1="6" x2="26" y2="6" className="legend-arrow-line" />
+            <path d="M25,2 L33,6 L25,10 Z" className="legend-arrow-head" />
+          </svg>
+          Prerequisite
+        </span>
+      </div>
+
+      <div className="board-scroll">
+        <div className={`board ${focusUid ? "has-focus" : ""}`}>
+          {columns.map((column) => (
+            <SemesterColumn
+              key={column.id}
+              column={column}
+              state={state}
+              evaluation={evaluation}
+              issuesByUid={issuesByUid}
+              focusUid={focusUid}
+              relatedUids={relatedUids}
+              onToggleFocus={(uid) => onToggleFocus(focusUid === uid ? null : uid)}
+              onOpenPicker={onOpenPicker}
+              dispatch={dispatch}
+              editableTerms={editableTerms}
+              dragging={dragging}
+              dragOver={dragOverTerm === column.id}
+              onDragStart={handleDragStart}
+              onDragEnd={handleDragEnd}
+              onDragEnterColumn={(term) => setDragOverTerm(term)}
+              onDragLeaveColumn={(term) => setDragOverTerm((cur) => (cur === term ? null : cur))}
+              onDropColumn={handleDrop}
+            />
+          ))}
+          <PrereqArrows
+            edges={evaluation.edges}
+            focusUid={focusUid}
+            showHistory={showHistoryEdges}
+            layoutKey={layoutKey}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}

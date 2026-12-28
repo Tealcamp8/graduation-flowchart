@@ -1,0 +1,193 @@
+import {
+  DEFAULT_INPUTS,
+  EXPECTED_FINAL_OPTIONS,
+  FIRST_PLAN_TERM,
+  SLOT_BY_ID,
+  SLOT_DEFS,
+} from "./curriculum";
+import { addTerms, isTermId, termIndex } from "./terms";
+import type { ExtraCourse, PlanInputs, PlanState, SlotState } from "./types";
+
+export const STATE_VERSION = 1 as const;
+
+export function defaultSlotState(): Record<string, SlotState> {
+  const slots: Record<string, SlotState> = {};
+  for (const def of SLOT_DEFS) {
+    slots[def.id] = { course: def.defaultCourse, term: def.defaultTerm };
+  }
+  return slots;
+}
+
+export function createDefaultState(): PlanState {
+  return {
+    version: STATE_VERSION,
+    inputs: { ...DEFAULT_INPUTS },
+    slots: defaultSlotState(),
+    extras: [],
+  };
+}
+
+export type PlanAction =
+  | { type: "setInputs"; patch: Partial<PlanInputs> }
+  | { type: "fillSlot"; slotId: string; code: string }
+  | { type: "clearSlot"; slotId: string }
+  | { type: "hideSlot"; slotId: string }
+  | { type: "unhideAllSlots" }
+  | { type: "moveSlot"; slotId: string; term: string }
+  | { type: "addExtra"; code: string; term: string }
+  | { type: "moveExtra"; id: string; term: string }
+  | { type: "removeExtra"; id: string }
+  | { type: "resetPlan" }
+  | { type: "loadState"; state: PlanState };
+
+function nextExtraId(extras: ExtraCourse[]): string {
+  let max = 0;
+  for (const e of extras) {
+    const m = /^x(\d+)$/.exec(e.id);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `x${max + 1}`;
+}
+
+function sanitizeInputs(inputs: PlanInputs): PlanInputs {
+  const expectedFinal = isTermId(inputs.expectedFinal) ? inputs.expectedFinal : DEFAULT_INPUTS.expectedFinal;
+  const n = Number.isFinite(inputs.maxCredits) ? Math.round(inputs.maxCredits) : DEFAULT_INPUTS.maxCredits;
+  const maxCredits = Math.min(30, Math.max(1, n));
+  return { expectedFinal, maxCredits, includeSummer: Boolean(inputs.includeSummer) };
+}
+
+/**
+ * Fill a slot with a course. For the two senior-design slots, EE 4951
+ * replaces both EE 4899 and EE 4999 (hiding the other box), and switching
+ * back to a two-course sequence restores the other box.
+ */
+function fillSlot(state: PlanState, slotId: string, rawCode: string): PlanState {
+  const def = SLOT_BY_ID[slotId];
+  const current = state.slots[slotId];
+  if (!def || !current) return state;
+  const code = rawCode.trim().toUpperCase().replace(/\s+/g, " ");
+  if (!code) return state;
+  const slots: Record<string, SlotState> = {
+    ...state.slots,
+    [slotId]: { course: code, term: current.term },
+  };
+  if (def.group === "srdes") {
+    for (const other of SLOT_DEFS) {
+      if (other.group !== "srdes" || other.id === slotId) continue;
+      const os = slots[other.id];
+      if (!os) continue;
+      if (code === "EE 4951") {
+        if (os.course === "EE 4899" || os.course === "EE 4999" || os.course === "EE 4951") {
+          slots[other.id] = { course: null, term: os.term, hidden: true };
+        } else if (os.course === null) {
+          slots[other.id] = { course: null, term: os.term, hidden: true };
+        }
+      } else {
+        if (os.course === "EE 4951") {
+          slots[other.id] = { course: null, term: other.defaultTerm };
+        } else if (os.hidden && os.course === null) {
+          slots[other.id] = { course: null, term: os.term };
+        }
+      }
+    }
+  }
+  return { ...state, slots };
+}
+
+export function planReducer(state: PlanState, action: PlanAction): PlanState {
+  switch (action.type) {
+    case "setInputs":
+      return { ...state, inputs: sanitizeInputs({ ...state.inputs, ...action.patch }) };
+
+    case "fillSlot":
+      return fillSlot(state, action.slotId, action.code);
+
+    case "clearSlot": {
+      const slot = state.slots[action.slotId];
+      if (!slot) return state;
+      return {
+        ...state,
+        slots: { ...state.slots, [action.slotId]: { course: null, term: slot.term } },
+      };
+    }
+
+    case "hideSlot": {
+      const slot = state.slots[action.slotId];
+      if (!slot || slot.course !== null) return state;
+      return { ...state, slots: { ...state.slots, [action.slotId]: { ...slot, hidden: true } } };
+    }
+
+    case "unhideAllSlots": {
+      const slots: Record<string, SlotState> = { ...state.slots };
+      for (const def of SLOT_DEFS) {
+        const st = slots[def.id] ?? { course: null, term: def.defaultTerm };
+        if (st.hidden) slots[def.id] = { course: st.course, term: st.term };
+      }
+      return { ...state, slots };
+    }
+
+    case "moveSlot": {
+      const slot = state.slots[action.slotId];
+      if (!slot || !isTermId(action.term)) return state;
+      if (termIndex(action.term) < termIndex(FIRST_PLAN_TERM)) return state;
+      if (slot.term === action.term) return state;
+      return {
+        ...state,
+        slots: { ...state.slots, [action.slotId]: { ...slot, term: action.term } },
+      };
+    }
+
+    case "addExtra": {
+      const code = action.code.trim().toUpperCase().replace(/\s+/g, " ");
+      if (!code || !isTermId(action.term)) return state;
+      if (termIndex(action.term) < termIndex(FIRST_PLAN_TERM)) return state;
+      const extra: ExtraCourse = { id: nextExtraId(state.extras), code, term: action.term };
+      return { ...state, extras: [...state.extras, extra] };
+    }
+
+    case "moveExtra": {
+      if (!isTermId(action.term) || termIndex(action.term) < termIndex(FIRST_PLAN_TERM)) return state;
+      if (!state.extras.some((e) => e.id === action.id)) return state;
+      return {
+        ...state,
+        extras: state.extras.map((e) => (e.id === action.id ? { ...e, term: action.term } : e)),
+      };
+    }
+
+    case "removeExtra":
+      return { ...state, extras: state.extras.filter((e) => e.id !== action.id) };
+
+    case "resetPlan":
+      return { ...state, slots: defaultSlotState(), extras: [] };
+
+    case "loadState":
+      return action.state;
+
+    default:
+      return state;
+  }
+}
+
+/** All terms that a course can be moved to, accounting for summer classes. */
+export function editableTerms(state: PlanState, occupiedSummers: Set<string>, endTerm: string): string[] {
+  const out: string[] = [];
+  let cur = FIRST_PLAN_TERM;
+  const limit = termIndex(endTerm);
+  let guard = 0;
+  while (termIndex(cur) <= limit && guard < 80) {
+    const season = cur.slice(0, 2);
+    if (season !== "SU" || state.inputs.includeSummer || occupiedSummers.has(cur)) {
+      out.push(cur);
+    }
+    cur = addTerms(cur, 1);
+    guard += 1;
+  }
+  return out;
+}
+
+/** Options for the "Expected final semester" select; keeps a saved value selectable. */
+export function expectedFinalChoices(state: PlanState): string[] {
+  const list = [...EXPECTED_FINAL_OPTIONS];
+  if (!list.includes(state.inputs.expectedFinal)) list.push(state.inputs.expectedFinal);
+  return list;
+}

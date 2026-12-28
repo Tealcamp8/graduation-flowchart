@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.local
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Temporary preview screenshots
+preview-*.png
+
+# Personal APAS reports (contain student data)
+APAS-*.html
+APAS-*.pdf
+APAS-*_files/
+*.gradflow
+gradflow-plan.json

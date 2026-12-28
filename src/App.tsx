@@ -1,0 +1,220 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Board } from "./components/Board";
+import { CoursePicker } from "./components/CoursePicker";
+import { Header } from "./components/Header";
+import { PlanInputsPanel } from "./components/PlanInputs";
+import { SeedDialog } from "./components/SeedDialog";
+import { SummaryPanel } from "./components/SummaryPanel";
+import { AUDIT, SLOT_BY_ID, creditsOf } from "./lib/curriculum";
+import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
+import { createDefaultState, planReducer } from "./lib/state";
+import { termLabel } from "./lib/terms";
+import type { PickerTarget, PlanState } from "./lib/types";
+import { evaluatePlan } from "./lib/validate";
+
+const PLAN_STORAGE_KEY = "gradflow-plan-v1";
+const THEME_STORAGE_KEY = "gradflow-theme";
+
+type Theme = "light" | "dark";
+
+function loadInitialPlan(): PlanState {
+  try {
+    const raw = localStorage.getItem(PLAN_STORAGE_KEY);
+    if (raw) {
+      const result = decodePlan(raw);
+      if (result.ok) return result.state;
+    }
+  } catch {
+    // localStorage unavailable or blocked — fall back to the sample plan.
+  }
+  return createDefaultState();
+}
+
+function initialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined" && document.documentElement.dataset.theme === "dark") return "dark";
+  return "light";
+}
+
+interface ToastState {
+  id: number;
+  message: string;
+  tone: "info" | "error";
+}
+
+export default function App() {
+  const [state, dispatch] = useReducer(planReducer, undefined, loadInitialPlan);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
+  const [seedOpen, setSeedOpen] = useState(false);
+  const [focusUid, setFocusUid] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  const evaluation = useMemo(() => evaluatePlan(state), [state]);
+
+  // Persist the working plan so a refresh does not lose it.
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLAN_STORAGE_KEY, toStorageJson(state));
+    } catch {
+      // ignore quota / privacy mode errors
+    }
+  }, [state]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const showToast = useCallback((message: string, tone: ToastState["tone"] = "info") => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    setToast({ id: Date.now(), message, tone });
+    toastTimer.current = window.setTimeout(() => setToast(null), tone === "error" ? 4200 : 2600);
+  }, []);
+
+  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+
+  const handleSave = useCallback(() => {
+    try {
+      const blob = new Blob([exportPlanFile(state)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "gradflow-plan.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast("Saved gradflow-plan.json");
+    } catch {
+      showToast("Could not download the plan file in this browser.", "error");
+    }
+  }, [state, showToast]);
+
+  const handleImportFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const result = decodePlan(text);
+        if (!result.ok) {
+          showToast(`${file.name}: ${result.error}`, "error");
+          return;
+        }
+        dispatch({ type: "loadState", state: result.state });
+        setFocusUid(null);
+        showToast(`Loaded plan from ${file.name}`);
+      } catch {
+        showToast(`Could not read ${file.name}.`, "error");
+      }
+    },
+    [showToast],
+  );
+
+  const handlePickerSelect = (code: string) => {
+    if (!pickerTarget) return;
+    if (pickerTarget.kind === "slot") {
+      const slot = SLOT_BY_ID[pickerTarget.slotId];
+      dispatch({ type: "fillSlot", slotId: pickerTarget.slotId, code });
+      showToast(`${code} (${creditsOf(code)} cr) placed in ${slot?.boxLabel ?? "the box"}`);
+    } else {
+      dispatch({ type: "addExtra", code, term: pickerTarget.term });
+      showToast(`${code} added to ${termLabel(pickerTarget.term)}`);
+    }
+    setPickerTarget(null);
+  };
+
+  const handleLoadSeed = (loaded: PlanState) => {
+    dispatch({ type: "loadState", state: loaded });
+    setFocusUid(null);
+    showToast("Plan loaded from seed code");
+  };
+
+  return (
+    <div className="app">
+      <Header
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSave={handleSave}
+        onImportFile={handleImportFile}
+        onOpenSeed={() => setSeedOpen(true)}
+      />
+
+      <main className="app-main">
+        <div className="top-grid">
+          <PlanInputsPanel
+            state={state}
+            dispatch={dispatch}
+            onReset={() => {
+              dispatch({ type: "resetPlan" });
+              setFocusUid(null);
+              showToast("Reset to the sample 7-semester plan");
+            }}
+          />
+          <SummaryPanel state={state} evaluation={evaluation} dispatch={dispatch} />
+        </div>
+
+        <Board
+          state={state}
+          evaluation={evaluation}
+          focusUid={focusUid}
+          onToggleFocus={setFocusUid}
+          onOpenPicker={setPickerTarget}
+          dispatch={dispatch}
+        />
+
+        <footer className="app-footer">
+          <span>
+            GradFlow runs entirely in your browser with deterministic logic — APAS requirement pools, catalog
+            prerequisite/offering rules and credit arithmetic. No AI model is called.
+          </span>
+          <span className="footer-meta">
+            Data generated{" "}
+            {new Date(AUDIT.meta.generatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{" "}
+            from {AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.
+          </span>
+        </footer>
+      </main>
+
+      {pickerTarget && (
+        <CoursePicker
+          target={pickerTarget}
+          state={state}
+          evaluation={evaluation}
+          onSelect={handlePickerSelect}
+          onClose={() => setPickerTarget(null)}
+        />
+      )}
+
+      {seedOpen && (
+        <SeedDialog
+          state={state}
+          onLoad={handleLoadSeed}
+          onSaveFile={handleSave}
+          onClose={() => setSeedOpen(false)}
+        />
+      )}
+
+      {toast && (
+        <div key={toast.id} className={`toast toast-${toast.tone}`} role="status" aria-live="polite">
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}
