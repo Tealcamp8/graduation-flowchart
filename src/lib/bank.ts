@@ -207,7 +207,7 @@ function candidateTerms(state: PlanState): string[] {
   );
 }
 
-function prereqsSatisfied(placed: PlacedIndex, code: string, term: string): boolean {
+export function prereqsSatisfied(placed: PlacedIndex, code: string, term: string): boolean {
   const rule = PREREQS[code];
   if (!rule) return true;
   const idx = termIndex(term);
@@ -372,8 +372,8 @@ const KD_EXTRA_POOLS = [
   "NATSCILAB:0",
 ];
 
-/** Courses that can add progress to a requirement when extra classes are needed. */
-function requirementAllowedCodes(def: RequirementDef): string[] {
+/** Courses that can count toward a requirement (pools + fixed codes). */
+export function requirementAllowedCodes(def: RequirementDef): string[] {
   switch (def.kind) {
     case "pool": {
       const codes = [...(def.poolKeys ? unionPools(def.poolKeys) : []), ...(def.codes ?? [])];

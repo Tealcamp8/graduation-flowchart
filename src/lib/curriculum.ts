@@ -1226,9 +1226,10 @@ function buildGenericSlots(
  * those parsed from an arbitrary APAS report. The bundled data is kept in a
  * snapshot and can be restored with restoreBundledCurriculum().
  *
- * When the APAS program name matches an official UMD Duluth sample plan, the
- * plan's courses and terms seed the template boxes. Otherwise every remaining
- * requirement gets an empty dotted choice box across the default future terms.
+ * Every remaining requirement gets an empty dotted choice box across the
+ * default future terms. The app then smart-fills those boxes. An official UMD
+ * Duluth sample plan match is kept only as a reference for the separate
+ * Sample plans view.
  */
 export function applyGenericCurriculum(
   program: string,
@@ -1250,7 +1251,7 @@ export function applyGenericCurriculum(
   });
 
   const samplePlan = findSamplePlan(program);
-  const built = buildGenericSlots(defs, taken, samplePlan);
+  const built = buildGenericSlots(defs, taken, null);
   const newSlots = built.slots;
 
   REQUIREMENTS.splice(0, REQUIREMENTS.length, ...defs);
@@ -1282,10 +1283,10 @@ export function applyGenericCurriculum(
   SECTION_META.minor = { label: "Minor", blurb: program };
   SECTION_META.support = { label: "Support", blurb: "Prior credit / free elective" };
   activeGenericProgram = program;
-  activeUmdSamplePlan = built.matchedSample ? samplePlan : null;
-  genericSampleExtras = built.extras;
-  genericSampleFinalTerm = built.finalTerm;
-  genericSampleUsesSummer = built.usesSummer;
+  activeUmdSamplePlan = samplePlan;
+  genericSampleExtras = [];
+  genericSampleFinalTerm = null;
+  genericSampleUsesSummer = false;
 }
 
 /** Put the bundled CE + Arts curriculum definitions back in memory. */

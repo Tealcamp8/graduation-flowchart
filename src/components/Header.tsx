@@ -5,6 +5,7 @@ import {
   LinkIcon,
   LogoMark,
   MoonIcon,
+  SearchIcon,
   SunIcon,
   UploadIcon,
 } from "./icons";
@@ -15,9 +16,10 @@ interface HeaderProps {
   onSave: () => void;
   onImportFile: (file: File) => void;
   onOpenSeed: () => void;
+  onOpenSamplePlans: () => void;
 }
 
-export function Header({ theme, onToggleTheme, onSave, onImportFile, onOpenSeed }: HeaderProps) {
+export function Header({ theme, onToggleTheme, onSave, onImportFile, onOpenSeed, onOpenSamplePlans }: HeaderProps) {
   const handleFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file) onImportFile(file);
@@ -50,7 +52,22 @@ export function Header({ theme, onToggleTheme, onSave, onImportFile, onOpenSeed 
           <span className="btn-label">{theme === "dark" ? "Light" : "Dark"} mode</span>
         </button>
 
-        <button type="button" className="btn btn-ghost" onClick={onSave} title="Download the plan as a JSON file">
+                <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onOpenSamplePlans}
+          title="Browse read-only UMD Duluth sample plans without changing your plan"
+        >
+          <SearchIcon />
+          <span className="btn-label">Sample plans</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onSave}
+          title="Download the plan as a JSON file"
+        >
           <DownloadIcon />
           <span className="btn-label">Save .json</span>
         </button>

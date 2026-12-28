@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import type { DragEvent } from "react";
 import { ApasImportDialog } from "./components/ApasImportDialog";
 import { Board } from "./components/Board";
-import { CourseBank } from "./components/CourseBank";
 import { CoursePicker } from "./components/CoursePicker";
 import { Header } from "./components/Header";
 import { PlanInputsPanel } from "./components/PlanInputs";
+import { RequirementsBank } from "./components/RequirementsBank";
+import { SamplePlansDialog } from "./components/SamplePlansDialog";
 import { SeedDialog } from "./components/SeedDialog";
 import { SummaryPanel } from "./components/SummaryPanel";
 import {
@@ -22,8 +23,6 @@ import {
   SLOT_BY_ID,
   activeProgramName,
   activeSamplePlan,
-  activeSamplePlanFinalTerm,
-  activeSamplePlanUsesSummer,
   courseInfo,
   creditsOf,
   curriculumSignature,
@@ -32,12 +31,12 @@ import {
 import {
   autoPlaceBank,
   placeBankCourse,
-  requirementLabelsFor,
   smartFillRequirements,
   unscheduleExtraToBank,
   unscheduleSlotToBank,
 } from "./lib/bank";
 import type { AutoPlaceResult } from "./lib/bank";
+import { dragFillsLabels } from "./lib/dragTargets";
 import { UMD_SAMPLE_PLANS_SOURCE } from "./lib/samplePlans";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
 import { createDefaultState, planReducer, scheduledFutureCount } from "./lib/state";
@@ -91,6 +90,7 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [seedOpen, setSeedOpen] = useState(false);
+  const [sampleOpen, setSampleOpen] = useState(false);
   const [apasOpen, setApasOpen] = useState(false);
   const [focusUid, setFocusUid] = useState<string | null>(null);
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
@@ -149,21 +149,13 @@ export default function App() {
       // Make the drag preview carry the course and its requirement, so the
       // requirement stays visible while dragging into a term.
       let code = "";
-      let requirementLabel = "";
+      const requirementLabel = dragFillsLabels(state, payload).join(", ");
       if (payload.kind === "bank") {
         code = payload.code;
-        const labels = requirementLabelsFor(state, payload.code);
-        requirementLabel = labels.join(", ");
       } else if (payload.kind === "slot") {
-        const slot = SLOT_BY_ID[payload.id];
-        const st = state.slots[payload.id];
-        if (slot && st?.course) {
-          code = st.course;
-          requirementLabel = slot.boxLabel;
-        }
+        code = state.slots[payload.id]?.course ?? "";
       } else {
-        const extra = state.extras.find((e) => e.id === payload.id);
-        if (extra) code = extra.code;
+        code = state.extras.find((e) => e.id === payload.id)?.code ?? "";
       }
       if (code && typeof event.dataTransfer.setDragImage === "function") {
         try {
@@ -248,8 +240,8 @@ export default function App() {
   };
 
   const handleDropBankCourse = useCallback(
-    (code: string, term: string) => {
-      const outcome = placeBankCourse(state, code, term);
+    (code: string, term: string, preferredSlotId?: string, requirementLabel?: string) => {
+      const outcome = placeBankCourse(state, code, term, preferredSlotId);
       setDragPayload(null);
       if (!outcome.placed) {
         showToast(`${code}: ${outcome.reason ?? "Could not place it."}`, "error");
@@ -259,7 +251,11 @@ export default function App() {
       dispatch({ type: "loadState", state: outcome.state });
       showToast(
         `${code} placed in ${termLabel(term)}${
-          outcome.kind === "slot" && outcome.slotLabel ? ` · ${outcome.slotLabel}` : " · Additional course"
+          outcome.kind === "slot" && outcome.slotLabel
+            ? ` · ${outcome.slotLabel}`
+            : requirementLabel
+              ? ` · ${requirementLabel}`
+              : " · Additional course"
         }`,
       );
     },
@@ -283,15 +279,6 @@ export default function App() {
       }
     },
     [state, showToast],
-  );
-
-  const handleAddToBank = useCallback(
-    (code: string) => {
-      setAutoResult(null);
-      dispatch({ type: "addToBank", code });
-      showToast(`${code} added to the class bank`);
-    },
-    [showToast],
   );
 
   const handleRemoveFromBank = useCallback(
@@ -383,46 +370,30 @@ export default function App() {
   });
 
   const handleApplyAudit = (override: AuditOverride) => {
-    const previousSignature = curriculumSignature();
-    const takenCodes = new Set(override.taken.map((t) => t.code));
-    let removed = 0;
-    for (const slot of Object.values(state.slots)) {
-      if (slot.course && takenCodes.has(slot.course)) removed += 1;
-    }
-    for (const extra of state.extras) {
-      if (takenCodes.has(extra.code)) removed += 1;
-    }
     saveStoredAudit(override);
     applyAuditOverride(override);
-    const nextSignature = curriculumSignature();
-    const resetNeeded = previousSignature !== nextSignature || Boolean(override.generic);
-    const samplePlan = override.generic ? activeSamplePlan() : null;
-    if (resetNeeded) {
-      const sampleFinal = override.generic ? activeSamplePlanFinalTerm() : null;
-      dispatch({
-        type: "resetPlan",
-        inputs: sampleFinal
-          ? { expectedFinal: sampleFinal, ...(activeSamplePlanUsesSummer() ? { includeSummer: true } : {}) }
-          : undefined,
-      });
-    } else if (removed > 0) dispatch({ type: "removeTakenFromPlan", codes: [...takenCodes] });
+
+    // Start from empty visible boxes for the applied curriculum (keeping the
+    // current inputs), then build a plan from the requirements. Sample plans
+    // are never loaded automatically; use the separate Sample plans view.
+    let base = planReducer(state, { type: "resetPlan" });
+    base = planReducer(base, { type: "unhideAllSlots" });
+    base = planReducer(base, { type: "deleteFutureCourses" });
+    const smart = smartFillRequirements(base);
+    dispatch({ type: "loadState", state: smart.state });
     setAudit((prev) => ({ override, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
-    setAutoResult(null);
+    setAutoResult(smart);
     setDragPayload(null);
+
+    const placed = smart.placements.length;
+    const openLeft = smart.unfilledRequirements?.length ?? 0;
     showToast(
-      `Applied APAS data${override.generic ? ` for ${override.generic.program}` : ""} from ${override.sources.length} report${
-        override.sources.length === 1 ? "" : "s"
-      } · ${override.taken.length} taken courses${
-        resetNeeded
-          ? samplePlan
-            ? ` · loaded UMD sample plan (${samplePlan.title})`
-            : " · plan reset for the uploaded program"
-          : removed > 0
-            ? ` · removed ${removed} planned duplicate${removed === 1 ? "" : "s"}`
-            : ""
-      }`,
+      `Applied APAS data${override.generic ? ` for ${override.generic.program}` : ""} · ${override.taken.length} taken courses · smart-filled ${placed} class${
+        placed === 1 ? "" : "es"
+      }${openLeft > 0 ? ` · ${openLeft} still open` : ""}`,
+      openLeft > 0 ? "error" : "info",
     );
   };
 
@@ -447,6 +418,7 @@ export default function App() {
         onSave={handleSave}
         onImportFile={handleImportFile}
         onOpenSeed={() => setSeedOpen(true)}
+        onOpenSamplePlans={() => setSampleOpen(true)}
       />
 
       <main className="app-main">
@@ -456,22 +428,13 @@ export default function App() {
             dispatch={dispatch}
             onOpenApas={() => setApasOpen(true)}
             onReset={() => {
-              const sampleFinal = isGenericCurriculum() ? activeSamplePlanFinalTerm() : null;
-              dispatch({
-                type: "resetPlan",
-                inputs: sampleFinal
-                  ? { expectedFinal: sampleFinal, ...(activeSamplePlanUsesSummer() ? { includeSummer: true } : {}) }
-                  : undefined,
-              });
+              dispatch({ type: "resetPlan" });
               setFocusUid(null);
               setAutoResult(null);
               setDragPayload(null);
-              const sample = isGenericCurriculum() ? activeSamplePlan() : null;
               showToast(
                 isGenericCurriculum()
-                  ? sample
-                    ? `Reset to UMD sample plan (${sample.title})`
-                    : "Reset to empty requirement boxes"
+                  ? "Reset to empty requirement boxes"
                   : "Reset to the sample 7-semester plan",
               );
             }}
@@ -498,7 +461,7 @@ export default function App() {
           onDropBankCourse={handleDropBankCourse}
         />
 
-        <CourseBank
+        <RequirementsBank
           state={state}
           evaluation={evaluation}
           dragging={dragPayload}
@@ -506,7 +469,6 @@ export default function App() {
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
           onOpenPicker={setPickerTarget}
-          onAddToBank={handleAddToBank}
           onRemoveFromBank={handleRemoveFromBank}
           onMoveToBank={handleMoveToBank}
           onAutoPlace={handleAutoPlaceBank}
@@ -546,6 +508,8 @@ export default function App() {
           onClose={() => setPickerTarget(null)}
         />
       )}
+
+      {sampleOpen && <SamplePlansDialog onClose={() => setSampleOpen(false)} />}
 
       {seedOpen && (
         <SeedDialog

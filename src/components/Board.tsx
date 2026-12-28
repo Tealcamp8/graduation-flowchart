@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DragEvent } from "react";
-import { findOpenSlotForCode } from "../lib/bank";
 import { AUDIT, REQUIREMENTS, SECTION_META, columnForTakenTerm, isGenericCurriculum } from "../lib/curriculum";
 import { buildBoardColumns } from "../lib/board";
 import type { BoardColumn } from "../lib/board";
+import { computeTermDragInfos } from "../lib/dragTargets";
+import type { TermDragInfo } from "../lib/dragTargets";
 import type { PlanAction } from "../lib/state";
 import type { DragPayload, PlanIssue, PlanState, PickerTarget, Section } from "../lib/types";
 import type { PlanEvaluation } from "../lib/validate";
@@ -22,7 +23,7 @@ interface BoardProps {
   dragging: DragPayload | null;
   onDragStart: (event: DragEvent<HTMLDivElement>, payload: DragPayload) => void;
   onDragEnd: () => void;
-  onDropBankCourse: (code: string, term: string) => void;
+  onDropBankCourse: (code: string, term: string, preferredSlotId?: string, requirementLabel?: string) => void;
 }
 
 const LEGEND_SECTIONS: Section[] = ["lided", "major", "minor", "support"];
@@ -40,6 +41,7 @@ interface ColumnProps {
   editableTerms: string[];
   dragging: DragPayload | null;
   dragOver: boolean;
+  dragInfo: TermDragInfo | null;
   onDragStart: (event: DragEvent<HTMLDivElement>, payload: DragPayload) => void;
   onDragEnd: () => void;
   onDragEnterColumn: (term: string) => void;
@@ -60,6 +62,7 @@ function SemesterColumn({
   editableTerms,
   dragging,
   dragOver,
+  dragInfo,
   onDragStart,
   onDragEnd,
   onDragEnterColumn,
@@ -90,6 +93,9 @@ function SemesterColumn({
     return i >= 0 && j >= 0 && j < editableTerms.length ? editableTerms[j] : null;
   };
 
+  const dragEligible = Boolean(isFuture && dragging && dragInfo?.eligible);
+  const dragBlocked = Boolean(isFuture && dragging && dragInfo && !dragInfo.eligible);
+  const dragCurrent = Boolean(isFuture && dragging && dragInfo?.current);
   const classes = [
     "column",
     `kind-${column.kind}`,
@@ -97,20 +103,22 @@ function SemesterColumn({
     over ? "is-over" : "",
     column.isTarget ? "is-target" : "",
     column.afterTarget ? "is-after" : "",
-    dragOver && dragging ? "drop-target" : "",
+    dragEligible ? "drag-eligible" : "",
+    dragBlocked ? "drag-blocked" : "",
+    dragCurrent ? "drag-current" : "",
+    dragOver && dragging && dragInfo?.eligible ? "drop-target" : "",
   ]
     .filter(Boolean)
     .join(" ");
-
-  const draggedBankRequirement =
-    isFuture && dragging?.kind === "bank"
-      ? findOpenSlotForCode(state, dragging.code)?.boxLabel ?? null
-      : null;
 
   const dragProps = isFuture && term
     ? {
         onDragOver: (e: DragEvent<HTMLDivElement>) => {
           if (!dragging) return;
+          if (dragInfo && !dragInfo.eligible) {
+            e.dataTransfer.dropEffect = "none";
+            return;
+          }
           e.preventDefault();
           e.dataTransfer.dropEffect = dragging.kind === "bank" ? "copy" : "move";
           if (!dragOver) onDragEnterColumn(term);
@@ -121,6 +129,7 @@ function SemesterColumn({
         },
         onDrop: (e: DragEvent<HTMLDivElement>) => {
           if (!dragging) return;
+          if (dragInfo && !dragInfo.eligible) return;
           e.preventDefault();
           onDropColumn(term);
         },
@@ -241,18 +250,35 @@ function SemesterColumn({
 
       {isFuture && term && (
         <div className="col-foot">
-          {dragging?.kind === "bank" && dragOver && (
-            <p className="col-drop-req">
-              {draggedBankRequirement ? (
+          {dragging && dragInfo && (
+            <div
+              className={`col-drag-note ${
+                dragInfo.eligible ? "is-eligible" : dragCurrent ? "is-current" : "is-blocked"
+              } ${dragOver ? "is-hover" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              {dragInfo.eligible ? (
                 <>
-                  Fills requirement: <strong>{draggedBankRequirement}</strong>
+                  <span className="col-drag-credit">
+                    {dragInfo.creditsBefore} + {dragInfo.courseCredits} = {dragInfo.creditsAfter} /
+                    {dragInfo.maxCredits} cr
+                  </span>
+                  {dragInfo.fills && (
+                    <span className="col-drag-fill">
+                      Fills: <strong>{dragInfo.fills}</strong>
+                    </span>
+                  )}
+                  {dragInfo.checkCatalog && (
+                    <span className="col-drag-catalog">Check catalog for offering term</span>
+                  )}
                 </>
+              ) : dragCurrent ? (
+                <span className="col-drag-reason">Current term</span>
               ) : (
-                <>
-                  Place as <strong>additional course</strong>
-                </>
+                <span className="col-drag-reason">{dragInfo.reason}</span>
               )}
-            </p>
+            </div>
           )}
           <button
             type="button"
@@ -288,6 +314,10 @@ export function Board({
 
   const columns = useMemo(() => buildBoardColumns(state, evaluation.placed), [state, evaluation.placed]);
   const editableTerms = useMemo(() => columns.filter((c) => c.editable).map((c) => c.id), [columns]);
+  const dragInfos = useMemo(
+    () => (dragging ? computeTermDragInfos(state, evaluation, dragging, editableTerms) : new Map<string, TermDragInfo>()),
+    [state, evaluation, dragging, editableTerms],
+  );
 
   const issuesByUid = useMemo(() => {
     const map = new Map<string, PlanIssue[]>();
@@ -329,9 +359,17 @@ export function Board({
 
   const handleDrop = (term: string) => {
     if (dragging) {
+      const info = dragInfos.get(term);
+      if (!info?.eligible) {
+        onDragEnd();
+        setDragOverTerm(null);
+        return;
+      }
       if (dragging.kind === "slot") dispatch({ type: "moveSlot", slotId: dragging.id, term });
       else if (dragging.kind === "extra") dispatch({ type: "moveExtra", id: dragging.id, term });
-      else onDropBankCourse(dragging.code, term);
+      else {
+        onDropBankCourse(dragging.code, term, dragging.preferredSlotId, dragging.requirementLabel);
+      }
     }
     onDragEnd();
     setDragOverTerm(null);
@@ -353,7 +391,8 @@ export function Board({
           <h2 id="board-heading">Interactive flow chart</h2>
           <p className="card-sub">
             Each column is a semester. Drag a course card to another future term (or use the arrow buttons), or drag
-            it down to the class bank. Drag a class from the bank into a term to place it. Locked cards stay put.
+            it down to the requirements bank. Drag a class from the requirements bank into a term to place it.
+            Eligible terms light up while you drag. Locked cards stay put.
           </p>
         </div>
         <label className="check-toggle" title="Show prerequisite arrows between courses you have already completed">
@@ -422,6 +461,7 @@ export function Board({
               editableTerms={editableTerms}
               dragging={dragging}
               dragOver={dragOverTerm === column.id}
+              dragInfo={dragInfos.get(column.id) ?? null}
               onDragStart={onDragStart}
               onDragEnd={handleDragEnd}
               onDragEnterColumn={(term) => setDragOverTerm(term)}

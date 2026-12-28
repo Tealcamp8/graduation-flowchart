@@ -293,7 +293,7 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                         </span>
                         {samplePlan && (
                           <span className="apas-sample-match">
-                            UMD sample plan found:{" "}
+                            UMD sample plan available in Sample plans:{" "}
                             <a href={samplePlan.sheet} target="_blank" rel="noreferrer">
                               {samplePlan.title}
                             </a>
@@ -334,11 +334,11 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
               )}
               <p className="seed-hint">
                 Applying replaces the taken courses and requirement lists with the reports shown above. A generic
-                program report replaces the whole active curriculum; when its program matches an official UMD Duluth
-                sample plan, that plan's courses and terms seed the boxes (otherwise the plan resets to empty choice
-                boxes). For the bundled Computer Engineering + Arts minor layout, uploading one kind updates that kind
-                and keeps the other, and planned copies of courses that are now taken are removed automatically.
-                Course titles, credits and offering terms come from the bundled UMD catalog.
+                program report replaces the whole active curriculum; your plan is reset to empty requirement boxes
+                and then smart-filled from the requirements using your credit limit, target term and summer setting.
+                Sample plans stay separate in the Sample plans view. For the bundled Computer Engineering + Arts minor
+                layout, uploading one kind updates that kind and keeps the other, then smart-fills the remaining
+                requirements. Course titles, credits and offering terms come from the bundled UMD catalog.
               </p>
             </section>
           )}

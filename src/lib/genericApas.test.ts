@@ -12,6 +12,7 @@ import {
 } from "./auditStore";
 import {
   AUDIT,
+  DEFAULT_INPUTS,
   REQUIREMENTS,
   SECTION_META,
   SLOT_DEFS,
@@ -19,7 +20,6 @@ import {
   activeSamplePlan,
   activeSamplePlanFinalTerm,
   curriculumSignature,
-  defaultExtraCourses,
   takenLabels,
 } from "./curriculum";
 import { createDefaultState, planReducer } from "./state";
@@ -270,37 +270,34 @@ describe("generic APAS runtime", () => {
     expect(TAKEN_LABELS["CHEM 1153"]).toEqual([{ section: "major", text: "Chemistry Core" }]);
   });
 
-  test("a Biology report loads the matched UMD Duluth sample plan into the boxes", () => {
+  test("a Biology report keeps the matched sample plan separate and starts from empty boxes", () => {
     const outcome = parseApasText(BIO_TEXT);
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     const override = buildAuditOverride(upsertParsedSources([], outcome.reports, "bio.pdf"));
     applyAuditOverride(override);
 
+    // The official sample plan is still available for the read-only Sample
+    // plans view, but its courses are never loaded into the working boxes.
     expect(activeSamplePlan()?.title).toBe("Biology B.A. - Life Sciences");
-    expect(activeSamplePlanFinalTerm()).not.toBeNull();
-    expect(SLOT_DEFS.some((s) => s.defaultCourse === "WRIT 1120")).toBe(true);
-    expect(SLOT_DEFS.some((s) => s.defaultCourse === "BIOL 1011")).toBe(true);
-    expect(SLOT_DEFS.some((s) => s.defaultCourse === "BIOL 1012")).toBe(true);
-    expect(SLOT_DEFS.some((s) => s.defaultCourse === "BIOL 2201")).toBe(true);
-    expect(SLOT_DEFS.some((s) => s.defaultCourse === null)).toBe(true);
+    expect(activeSamplePlanFinalTerm()).toBeNull();
+    expect(SLOT_DEFS.length).toBeGreaterThan(0);
+    expect(SLOT_DEFS.every((s) => s.defaultCourse === null)).toBe(true);
+    expect(SLOT_DEFS.some((s) => s.defaultCourse === "WRIT 1120")).toBe(false);
 
     const state = createDefaultState();
-    expect(state.inputs.expectedFinal).toBe(activeSamplePlanFinalTerm()!);
-    expect(state.extras).toEqual(defaultExtraCourses());
-    for (const slot of SLOT_DEFS) {
-      expect(state.slots[slot.id]?.course).toBe(slot.defaultCourse);
-    }
+    expect(state.extras).toEqual([]);
+    expect(Object.values(state.slots).every((s) => s.course === null)).toBe(true);
+    expect(state.inputs.expectedFinal).toBe(DEFAULT_INPUTS.expectedFinal);
 
     const evaluation = evaluatePlan(state);
-    expect(evaluation.requirements.find((r) => r.def.label === "Writing and Information Literacy")?.satisfied).toBe(true);
-    expect(evaluation.requirements.find((r) => r.def.label === "Biology Core")?.satisfied).toBe(true);
-    expect(evaluation.requirements.find((r) => r.def.label === "Genetics")?.satisfied).toBe(true);
-    expect(evaluation.openBoxes).toBe(SLOT_DEFS.filter((s) => s.defaultCourse === null).length);
+    expect(evaluation.openBoxes).toBe(SLOT_DEFS.length);
+    expect(evaluation.requirements.find((r) => r.def.label === "Writing and Information Literacy")?.satisfied).toBe(false);
+    expect(evaluation.requirements.find((r) => r.def.label === "Biology Core")?.satisfied).toBe(false);
 
     const reset = planReducer(state, { type: "resetPlan" });
-    expect(reset.extras).toEqual(defaultExtraCourses());
-    expect(reset.extras.length).toBeGreaterThan(0);
+    expect(reset.extras).toEqual([]);
+    expect(Object.values(reset.slots).every((s) => s.course === null)).toBe(true);
   });
 
   test("restore bundled APAS data puts the CE curriculum, slots and labels back", () => {

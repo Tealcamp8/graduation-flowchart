@@ -116,7 +116,14 @@ export type PickerTarget = { kind: "slot"; slotId: string } | { kind: "extra"; t
 export type DragPayload =
   | { kind: "slot"; id: string }
   | { kind: "extra"; id: string }
-  | { kind: "bank"; code: string };
+  | {
+      kind: "bank";
+      code: string;
+      /** Requirement card the course came from (for preferred box and label). */
+      requirementId?: string;
+      preferredSlotId?: string;
+      requirementLabel?: string;
+    };
 
 export interface PlanIssue {
   id: string;

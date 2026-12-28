@@ -124,17 +124,14 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset, onDelete
               className="source-note sample-plan-note"
               title={
                 samplePlan
-                  ? `Official UMD Duluth sample plan from ${UMD_SAMPLE_PLANS_SOURCE}`
+                  ? `Official UMD Duluth sample plan from ${UMD_SAMPLE_PLANS_SOURCE} — open Sample plans in the header to preview it`
                   : `No matching plan on ${UMD_SAMPLE_PLANS_SOURCE}`
               }
             >
               <span className="source-dot sample-plan-dot" />
               {samplePlan ? (
                 <>
-                  UMD sample plan:{" "}
-                  <a href={samplePlan.sheet} target="_blank" rel="noreferrer">
-                    {samplePlan.title}
-                  </a>
+                  Sample plan available in <strong>Sample plans</strong>: {samplePlan.title}
                 </>
               ) : (
                 <>No matching UMD Duluth sample plan — using empty choice boxes</>
@@ -167,13 +164,11 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset, onDelete
             onClick={onReset}
             title={
               generic
-                ? samplePlan
-                  ? "Reset the uploaded program to its matched UMD Duluth sample plan (inputs are kept)"
-                  : "Reset the uploaded program to its empty requirement boxes (inputs are kept)"
+                ? "Clear the uploaded program back to empty requirement boxes (inputs are kept)"
                 : "Restore the recommended 7-semester plan (inputs are kept)"
             }
           >
-            {samplePlan ? "Reset to UMD sample plan" : generic ? "Reset choice boxes" : "Reset to sample plan"}
+            {generic ? "Reset choice boxes" : "Reset to sample plan"}
           </button>
         </div>
       </div>
