@@ -16,7 +16,10 @@ import {
   SECTION_META,
   SLOT_DEFS,
   TAKEN_LABELS,
+  activeSamplePlan,
+  activeSamplePlanFinalTerm,
   curriculumSignature,
+  defaultExtraCourses,
   takenLabels,
 } from "./curriculum";
 import { createDefaultState, planReducer } from "./state";
@@ -75,6 +78,9 @@ SP23 3ART 1009 0.0 N1 Studio Art Drawing
 `;
 
 const ACCT_DENSE_TEXT = `Sample, Student Accounting BAcc - Pre-Major Prepared On Program Code Catalog Year 1/1/2026 10:00 AM ACC123 Spring 2027 123456 Liberal Education Core (2026-2027 Catalog) Fine Arts Needs: 3.00 credits 1) You must take at least 3 credits in 1 course. Select from: 3ART 1001 , 1002 2) Applicable repeatable courses Select from: 3DN 1111 3MU 1501 Humanities Needs: 1 course Select from: 3PHIL 1003 Accounting BAcc - Pre-Major Requirements Major Admission Requirements 1) Complete the pre-major. Learning in Community Take 1 course for a minimum of 1 credit 3.00 credits used 1 course taken Term Course Credit Grade Title F 25 3ES 1000 3.0 A Global Sustainability Core 1) You must complete ACCT 2001 and ACCT 2002 with a grade of C or better. 4.00 credits used 1 course taken Term Course Credit Grade Title F 24 3ACCT2001 4.0 A ACCOUNTING I Needs: 2.00 credits 1 course Select from: 3ACCT 2002 2) Needs: 23.00 credits 8 courses Select from: 3BLAW 2001 3ECON 1022 , 1023 , 2030 3LSBE 2000 3MIS 2201 3PSY 1003 3WRIT 1120 Foundations 1) Communications or World Languages Needs: 3.00 credits 1 course Select from: 3COMM 1112 , 1222 3AMIN 1103 2) Mathematics 4.00 credits used 1 course taken Term Course Credit Grade Title F 25 3MATH1296 4.0 A- Calculus I Non-Applicable to Pre-Major Credits Review of credits not currently required. ----- End of Report -----`;
+
+// Same synthetic report with a program name that is not in the UMD sample-plan directory.
+const NON_UMD_BIO_TEXT = BIO_TEXT.replace(/Biology BA - Life Sciences/g, "Marine Biology BS - Test Track");
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const ORIGINAL = clone({ taken: AUDIT.taken, pools: AUDIT.pools, meta: AUDIT.meta });
@@ -201,16 +207,17 @@ describe("generic APAS parser", () => {
 });
 
 describe("generic APAS runtime", () => {
-  test("applying a generic report builds requirements, empty choice boxes and evaluates plans", () => {
-    const outcome = parseApasText(BIO_TEXT);
+  test("an unmatched generic report builds requirements and empty choice boxes", () => {
+    const outcome = parseApasText(NON_UMD_BIO_TEXT);
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     const override = buildAuditOverride(upsertParsedSources([], outcome.reports, "bio.pdf"));
-    expect(override.generic?.program).toBe("Biology BA - Life Sciences");
+    expect(override.generic?.program).toBe("Marine Biology BS - Test Track");
     applyAuditOverride(override);
 
-    expect(curriculumSignature()).toBe("generic:Biology BA - Life Sciences");
-    expect(SECTION_META.major.blurb).toBe("Biology BA - Life Sciences");
+    expect(activeSamplePlan()).toBeNull();
+    expect(curriculumSignature()).toBe("generic:Marine Biology BS - Test Track");
+    expect(SECTION_META.major.blurb).toBe("Marine Biology BS - Test Track");
     expect(REQUIREMENTS.map((r) => r.label)).toEqual([
       "Oral Communication and Languages",
       "Writing and Information Literacy",
@@ -230,6 +237,7 @@ describe("generic APAS runtime", () => {
     const state = createDefaultState();
     expect(Object.keys(state.slots)).toHaveLength(SLOT_DEFS.length);
     expect(Object.values(state.slots).every((s) => s.course === null)).toBe(true);
+    expect(state.extras).toEqual([]);
 
     const before = evaluatePlan(state);
     expect(before.requirements).toHaveLength(REQUIREMENTS.length);
@@ -260,6 +268,39 @@ describe("generic APAS runtime", () => {
     ]);
     expect(takenLabels("BIOL 1001")[0]).toMatchObject({ section: "support", text: "Prior credit" });
     expect(TAKEN_LABELS["CHEM 1153"]).toEqual([{ section: "major", text: "Chemistry Core" }]);
+  });
+
+  test("a Biology report loads the matched UMD Duluth sample plan into the boxes", () => {
+    const outcome = parseApasText(BIO_TEXT);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const override = buildAuditOverride(upsertParsedSources([], outcome.reports, "bio.pdf"));
+    applyAuditOverride(override);
+
+    expect(activeSamplePlan()?.title).toBe("Biology B.A. - Life Sciences");
+    expect(activeSamplePlanFinalTerm()).not.toBeNull();
+    expect(SLOT_DEFS.some((s) => s.defaultCourse === "WRIT 1120")).toBe(true);
+    expect(SLOT_DEFS.some((s) => s.defaultCourse === "BIOL 1011")).toBe(true);
+    expect(SLOT_DEFS.some((s) => s.defaultCourse === "BIOL 1012")).toBe(true);
+    expect(SLOT_DEFS.some((s) => s.defaultCourse === "BIOL 2201")).toBe(true);
+    expect(SLOT_DEFS.some((s) => s.defaultCourse === null)).toBe(true);
+
+    const state = createDefaultState();
+    expect(state.inputs.expectedFinal).toBe(activeSamplePlanFinalTerm()!);
+    expect(state.extras).toEqual(defaultExtraCourses());
+    for (const slot of SLOT_DEFS) {
+      expect(state.slots[slot.id]?.course).toBe(slot.defaultCourse);
+    }
+
+    const evaluation = evaluatePlan(state);
+    expect(evaluation.requirements.find((r) => r.def.label === "Writing and Information Literacy")?.satisfied).toBe(true);
+    expect(evaluation.requirements.find((r) => r.def.label === "Biology Core")?.satisfied).toBe(true);
+    expect(evaluation.requirements.find((r) => r.def.label === "Genetics")?.satisfied).toBe(true);
+    expect(evaluation.openBoxes).toBe(SLOT_DEFS.filter((s) => s.defaultCourse === null).length);
+
+    const reset = planReducer(state, { type: "resetPlan" });
+    expect(reset.extras).toEqual(defaultExtraCourses());
+    expect(reset.extras.length).toBeGreaterThan(0);
   });
 
   test("restore bundled APAS data puts the CE curriculum, slots and labels back", () => {

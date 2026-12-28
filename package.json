@@ -10,7 +10,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "data": "python3 scripts/build-data.py"
+    "data": "python3 scripts/build-data.py",
+    "sample-plans": "python3 scripts/build-sample-plans.py"
   },
   "dependencies": {
     "pdfjs-dist": "^6.5.438",

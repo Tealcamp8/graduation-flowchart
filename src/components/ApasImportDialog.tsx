@@ -3,6 +3,7 @@ import type { ChangeEvent, DragEvent } from "react";
 import { parseApasText } from "../lib/apasParser";
 import { buildAuditOverride, upsertParsedSources } from "../lib/auditStore";
 import type { AuditOverride, ParsedSource } from "../lib/auditStore";
+import { findSamplePlan } from "../lib/samplePlans";
 import { CloseIcon, UploadIcon } from "./icons";
 
 interface ApasImportDialogProps {
@@ -275,7 +276,9 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
               )}
               {sources.length > 0 && (
                 <ul className="apas-source-list" aria-label="Parsed APAS reports">
-                  {sources.map(({ id, name, report }) => (
+                  {sources.map(({ id, name, report }) => {
+                    const samplePlan = report.format === "generic" ? findSamplePlan(report.program) : null;
+                    return (
                     <li key={id} className="apas-source" data-kind={report.kind}>
                       <span className={`apas-kind apas-kind-${report.kind}`}>
                         {report.format === "generic" ? (report.kind === "major" ? "Program" : "Minor") : report.kind === "major" ? "Major" : "Minor"}
@@ -288,6 +291,14 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                             ? `${report.requirements?.length ?? 0} requirement${report.requirements?.length === 1 ? "" : "s"}`
                             : `${Object.keys(report.pools).length} course list${Object.keys(report.pools).length === 1 ? "" : "s"}`}
                         </span>
+                        {samplePlan && (
+                          <span className="apas-sample-match">
+                            UMD sample plan found:{" "}
+                            <a href={samplePlan.sheet} target="_blank" rel="noreferrer">
+                              {samplePlan.title}
+                            </a>
+                          </span>
+                        )}
                         {report.warnings.map((w) => (
                           <span className="apas-warning" key={w}>
                             {w}
@@ -304,7 +315,8 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                         <CloseIcon size={15} />
                       </button>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
               {needsZeroConfirm && (
@@ -322,10 +334,11 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
               )}
               <p className="seed-hint">
                 Applying replaces the taken courses and requirement lists with the reports shown above. A generic
-                program report replaces the whole active curriculum and resets the plan to empty requirement boxes;
-                for the bundled Computer Engineering + Arts minor layout, uploading one kind updates that kind and
-                keeps the other, and planned copies of courses that are now taken are removed automatically. Course
-                titles, credits and offering terms come from the bundled UMD catalog.
+                program report replaces the whole active curriculum; when its program matches an official UMD Duluth
+                sample plan, that plan's courses and terms seed the boxes (otherwise the plan resets to empty choice
+                boxes). For the bundled Computer Engineering + Arts minor layout, uploading one kind updates that kind
+                and keeps the other, and planned copies of courses that are now taken are removed automatically.
+                Course titles, credits and offering terms come from the bundled UMD catalog.
               </p>
             </section>
           )}

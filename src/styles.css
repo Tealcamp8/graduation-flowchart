@@ -556,6 +556,13 @@ code {
   min-width: 0;
 }
 
+.inputs-source-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .source-dot {
   width: 7px;
   height: 7px;
@@ -563,6 +570,23 @@ code {
   background: var(--good);
   box-shadow: 0 0 0 3px var(--good-bg);
   flex-shrink: 0;
+}
+
+.sample-plan-note {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.sample-plan-note a {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sample-plan-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* ==========================================================================
@@ -2388,6 +2412,20 @@ code {
 .apas-source-main > span {
   color: var(--text-3);
   overflow-wrap: anywhere;
+}
+
+.apas-source-main > .apas-sample-match {
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.apas-sample-match a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .apas-source-main > .apas-warning {

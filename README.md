@@ -4,7 +4,7 @@ Turn APAS degree audits into an interactive graduation plan flow chart.
 
 GradFlow is a small React + TypeScript web app. It shows each semester as a column, each course as a card inside its requirement box, and each prerequisite as an arrow. Every decision is made by plain deterministic rules (APAS course pools, catalog offering text, credit arithmetic). **No AI model is used.**
 
-The bundled data set is the University of Minnesota Duluth **Computer Engineering BSCpE** plan with the **Arts in Media Minor** and UMD Liberal Education requirements. You can also upload or paste an APAS Audit Results report for **any major or minor** — for example **Biology BA - Life Sciences** or **Accounting BAcc - Pre-Major** — and GradFlow builds the flow chart from that report in the browser.
+The bundled data set is the University of Minnesota Duluth **Computer Engineering BSCpE** plan with the **Arts in Media Minor** and UMD Liberal Education requirements. You can also upload or paste an APAS Audit Results report for **any major or minor** — for example **Biology BA - Life Sciences** or **Accounting BAcc - Pre-Major** — and GradFlow builds the flow chart from that report in the browser. When the program matches an official [UMD Duluth sample plan](https://sampleplan.umn.edu/duluth-sample-plans), GradFlow seeds the boxes with that sample plan's courses and terms.
 
 ---
 
@@ -37,7 +37,8 @@ The default 105 credits match 15 credits in each term from Fall 2027 to Fall 203
 - **Requirement outer box, course number, title, grade.** Every card sits in a section-colored frame whose chip names the requirement it fills. The card shows course number, title, credits, and the grade for taken courses. Extra rules a course also satisfies appear as small "also" chips.
 - **Locked taken courses.** Completed cards are green-tinted with a lock icon; in-progress cards are amber-tinted. They stay in their real term.
 - **Dark / light mode toggle** in the header (top of the page). The choice is saved in `localStorage` and applied before first paint.
-- **APAS reports for any major or minor.** Click **APAS PDFs / paste text** in Plan inputs. Drop in or choose an APAS **Audit Results** PDF, or paste the report text, then apply. `pdf.js` reads the text locally in the page and a deterministic parser rebuilds the taken courses and requirement pools. Generic reports (any major or minor, such as Biology BA - Life Sciences or Accounting BAcc - Pre-Major) replace the active curriculum with empty dotted choice boxes for each remaining requirement; the bundled Computer Engineering + Arts in Media Minor reports keep their detailed layout and merge rules. **Restore bundled APAS data** brings the shipped data back.
+- **APAS reports for any major or minor.** Click **APAS PDFs / paste text** in Plan inputs. Drop in or choose an APAS **Audit Results** PDF, or paste the report text, then apply. `pdf.js` reads the text locally in the page and a deterministic parser rebuilds the taken courses and requirement pools. Generic reports (any major or minor, such as Biology BA - Life Sciences or Accounting BAcc - Pre-Major) replace the active curriculum; when the program matches an official UMD Duluth sample plan, its courses and terms fill the boxes, otherwise the app generates empty dotted choice boxes. The bundled Computer Engineering + Arts in Media Minor reports keep their detailed layout and merge rules. **Restore bundled APAS data** brings the shipped data back.
+- **Official UMD Duluth sample plans.** `src/data/samplePlans.json` bundles 203 sample plans fetched from [sampleplan.umn.edu/duluth-sample-plans](https://sampleplan.umn.edu/duluth-sample-plans) (including Biology B.A. - Life Sciences and Accounting B.Acc.). A generic APAS program name is matched by normalized title; the matched plan fills requirement boxes with concrete courses in sequential terms, turns placeholder rows (LE, Bio Elective, etc.) into dotted choice boxes, and adds leftover concrete courses from the catalog as draggable "Additional course" cards. The expected final semester is set to the plan's last term, and the Reset button reloads the matched sample plan.
 - **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term and summer rules are all computed in `src/lib/*.ts` with no AI calls. PDF upload and paste are parsed in the browser; files are never uploaded (only the app's own `pdf.js` assets load from its static host).
 - **Save and load.** Download `gradflow-plan.json`, import it back, or copy a compact **seed code** (`GF1.` + base64url JSON). The seed dialog also accepts pasted JSON. The working plan autosaves to `localStorage`.
 
@@ -45,7 +46,7 @@ Plan inputs (top of the page):
 
 | Input | Effect |
 | --- | --- |
-| APAS reports | **APAS PDFs / paste text** button: upload Audit Results PDFs or paste report text in the browser; the bundled `src/data/audit.json` is built offline by `scripts/build-data.py` |
+| APAS reports | **APAS PDFs / paste text** button: upload Audit Results PDFs or paste report text in the browser; the bundled `src/data/audit.json` is built offline by `scripts/build-data.py`, and `src/data/samplePlans.json` is built by `scripts/build-sample-plans.py` |
 | Expected final semester | Terms after it are flagged (cards get an "After target" chip) |
 | Max credits per semester | Future terms over the limit get a credit issue |
 | Summer classes | Adds Summer 2028+ columns between Spring and Fall |
@@ -66,7 +67,7 @@ Plan inputs (top of the page):
 
 ## Quick start
 
-Prerequisites: [Bun](https://bun.sh) 1.1+ (used for install, scripts and `bun test`). Python 3.10+ and `pdftotext` (poppler-utils) are needed only to rebuild the data set.
+Prerequisites: [Bun](https://bun.sh) 1.1+ (used for install, scripts and `bun test`). Python 3.10+ and `pdftotext` (poppler-utils) are needed only to rebuild the data set. Network access is needed only to rebuild the UMD sample plans.
 
 ```bash
 cd graduation-flowchart
@@ -79,9 +80,10 @@ bun run dev        # http://127.0.0.1:5173
 | `bun run dev` | Start the Vite dev server on 127.0.0.1 |
 | `bun run build` | Type-check (`tsc --noEmit`) and build `dist/` |
 | `bun run preview` | Serve the production build locally |
-| `bun test` | Run the parser, storage, logic and serialization tests (62 tests) |
+| `bun test` | Run the parser, sample-plan, storage, logic and serialization tests (67 tests) |
 | `bun run typecheck` | Type-check only |
 | `bun run data` | Rebuild `src/data/audit.json` from APAS reports |
+| `bun run sample-plans` | Rebuild `src/data/samplePlans.json` from sampleplan.umn.edu (needs network) |
 
 No environment variables, accounts, backend or API keys are needed. Everything runs in the browser.
 
@@ -103,7 +105,7 @@ No environment variables, accounts, backend or API keys are needed. Everything r
 
 **Seed code** — `GF1.` followed by base64url-encoded compact JSON of the same plan. It is plain text: copy it into notes, a message, or another browser.
 
-`Import` and the seed dialog accept either form. Loading a plan replaces the current one. Invalid text shows an error and leaves the plan unchanged. `Reset to sample plan` restores the recommended 7-semester plan (inputs are kept).
+`Import` and the seed dialog accept either form. Loading a plan replaces the current one. Invalid text shows an error and leaves the plan unchanged. `Reset to sample plan` restores the recommended 7-semester bundled plan (inputs are kept); for a matched generic UMD program, `Reset to UMD sample plan` reloads that official plan and its leftover boxes.
 
 `localStorage` keys: `gradflow-plan-v1` (plan), `gradflow-theme` (`light` / `dark`) and `gradflow-audit-v1` (APAS data loaded from a PDF or pasted text; absent when the bundled data is in use). Plan files and seed codes contain only the plan, not uploaded APAS data.
 
@@ -121,7 +123,7 @@ No environment variables, accounts, backend or API keys are needed. Everything r
 Two report paths are supported, both with plain rules and no AI:
 
 - **Bundled layout — Computer Engineering BSCpE and Arts in Media Minor.** You can load the Computer Engineering report, the Arts in Media Minor report, or both. Reports already applied are preloaded, so uploading a newer major keeps an applied minor (and the reverse); a newer report of the same kind replaces the earlier one in the dialog. Both reports present replace both bundled reports; if only one kind is loaded, the other kind stays from the bundled data. The Computer Engineering report needs all 22 expected lists and the minor report needs all 4; missing lists or unrelated text show a clear error. Planned copies of newly taken courses are removed automatically (their box becomes hidden).
-- **Any other major or minor — generic APAS reports.** The parser reads the program name, requirement headings, sections, `Needs:` course counts and minimum credits, and every `Select from:` pool. It accepts both normal line-based text and densely flattened single-line exports, wrapped lines, repeated category blocks and page breaks inside a requirement. Applying a generic report replaces the whole active curriculum: requirements become `pool` requirements (count and/or minimum credits, where the report gives them), and empty dotted choice boxes are generated for the remaining requirements across future terms F2027–F2030. The plan is reset to those empty boxes because the old major's slots no longer apply. **Restore bundled APAS data** returns to Computer Engineering + Arts in Media Minor.
+- **Any other major or minor — generic APAS reports.** The parser reads the program name, requirement headings, sections, `Needs:` course counts and minimum credits, and every `Select from:` pool. It accepts both normal line-based text and densely flattened single-line exports, wrapped lines, repeated category blocks and page breaks inside a requirement. Applying a generic report replaces the whole active curriculum: requirements become `pool` requirements (count and/or minimum credits, where the report gives them). The dialog shows the official UMD Duluth sample plan it found (for example Biology B.A. - Life Sciences for `Biology BA - Life Sciences`), and applying the report seeds boxes from that plan. Without a matching sample plan, empty dotted choice boxes are generated for the remaining requirements across future terms F2027–F2030. The plan is reset because the old major's slots no longer apply. **Restore bundled APAS data** returns to Computer Engineering + Arts in Media Minor.
 
 What the browser parser reads, with no AI:
 
@@ -132,7 +134,31 @@ Course titles, credits and offering terms always come from the bundled catalog (
 
 Privacy: text extraction uses the bundled `pdfjs-dist` worker in the browser. Files are not uploaded anywhere, and no APAS content is sent to a server. Uploaded data is saved only in this browser's `localStorage` (`gradflow-audit-v1`) so a refresh keeps it; **Restore bundled APAS data** removes that key. Real APAS files contain student PII and must not be committed to the repo.
 
-Limits: generic parsing assumes the UMD APAS Audit Results heading and `Select from:` layout. It stores pool courses per requirement and does not infer cross-requirement exceptions (for example an AP or transfer course accepted outside a pool may still leave that requirement open). Scanned/image-only PDFs have no text layer and are rejected with a hint to paste text instead. Generic plans use the same fixed Fall 2027–Fall 2030 future-term grid and may place several boxes in one term when a report has many requirements.
+Limits: generic parsing assumes the UMD APAS Audit Results heading and `Select from:` layout. It stores pool courses per requirement and does not infer cross-requirement exceptions (for example an AP or transfer course accepted outside a pool may still leave that requirement open). Scanned/image-only PDFs have no text layer and are rejected with a hint to paste text instead. Without a matched sample plan, generic plans use the fixed Fall 2027–Fall 2030 future-term grid. A matched 4-year sample plan can extend the board later (normally through Spring 2031) and sets the expected final semester to its last term.
+
+---
+
+## Official UMD Duluth sample plans
+
+`src/data/samplePlans.json` is generated from <https://sampleplan.umn.edu/duluth-sample-plans> by `scripts/build-sample-plans.py` (run `bun run sample-plans`). The script reads the directory page, downloads each linked Google Sheet's CSV export, and stores program title, college, total credits, source sheet link, and Fall/Spring/Summer term rows (course code or placeholder label, credits, LE tag). It needs only the Python standard library and network access while rebuilding; the app reads the bundled JSON with no network requests.
+
+When a generic APAS program is applied, `src/lib/samplePlans.ts` normalizes degree punctuation (`B.A.`, `BA`, `B.Acc.`, `BAcc`), ignores `Pre-Major` wording, and picks the closest plan title. Examples:
+
+| APAS program | Matched sample plan |
+| --- | --- |
+| Biology BA - Life Sciences | Biology B.A. - Life Sciences |
+| Accounting BAcc - Pre-Major | Accounting B.Acc. |
+| Computer Engineering BSCpE | Computer Engineering B.S.Cp.E. |
+
+How a matched plan becomes a GradFlow plan:
+
+1. Concrete sample-plan courses are matched to requirements whose APAS pool accepts them; courses already in the taken list are skipped.
+2. Concrete courses that do not fill a requirement box (for example upper-division Accounting courses outside the pre-major pools) become draggable **Additional course** cards when the bundled catalog knows the course.
+3. Placeholder rows such as `LE Humanities`, `LE Theorizing Race, Power, and Justice`, `MATH Requirement` and `Bio Elective: Cell` become dotted choice boxes for the matching remaining requirement. General `Elective` rows are left out.
+4. Terms with usable rows are placed in order starting Fall 2027, skipping taken-only terms. Requirements the plan does not cover still get their open boxes spread across the used terms. The plan's last term becomes the expected final semester, and Summer is turned on when the plan uses a Summer term.
+5. Snapshots of the plan's course rows are used as the template only; the app still runs offering, credit-cap and prerequisite checks against the bundled catalog, so an official sheet can show a warning or error if the catalog disagrees.
+
+Limits of the sample-plan mapping: matching is title-based and best effort, placeholder matching uses common UMD LE and elective labels, and a few sample-plan rows (0-credit activities, pure electives, unknown catalog courses) are intentionally left out. Always compare the loaded plan with your official sample sheet and an advisor.
 
 ---
 
@@ -173,7 +199,8 @@ Notes:
 
 | File | Role |
 | --- | --- |
-| `src/lib/curriculum.ts` | Bundled requirement definitions (22 degree + 1 support), 31 template slots, default plan, pool lookup, catalog lookup, section labels; generic runtime curriculum builder, active-program signature and restore snapshot |
+| `src/lib/curriculum.ts` | Bundled requirement definitions (22 degree + 1 support), 31 template slots, default plan, pool lookup, catalog lookup, section labels; generic runtime curriculum and sample-plan box builder, active-program state, restore snapshot |
+| `src/lib/samplePlans.ts` | Bundled UMD Duluth sample-plan types, program-name matching (`findSamplePlan`) and plan lookup |
 | `src/lib/coverage.ts` | Decides which requirements a set of courses meets (credit totals, category minimums, pool counts, double-duty "also" tags) |
 | `src/lib/prereqs.ts` | Hand-curated prerequisite and concurrency table for EE, CS, MATH, PHYS, WRIT, ART and related courses |
 | `src/lib/validate.ts` | `evaluatePlan`: requirements, issues, credit-by-term, arrows, feasibility |
@@ -201,7 +228,8 @@ graduation-flowchart/
 │   └── catalog-courses.csv     # UMD courses report (A–MBA)
 ├── scripts/
 │   ├── build-data.py           # APAS (HTML/PDF) + catalog -> src/data/audit.json
-│   └── apas_pdf.py             # APAS PDF text parser (pdftotext -layout)
+│   ├── apas_pdf.py             # APAS PDF text parser (pdftotext -layout)
+│   └── build-sample-plans.py   # UMD Duluth sample-plan directory -> src/data/samplePlans.json
 ├── src/
 │   ├── App.tsx / main.tsx
 │   ├── styles.css              # Theme tokens, layout, cards, edges, modals
@@ -209,7 +237,8 @@ graduation-flowchart/
 │   │                           # ChoiceSlot, CoursePicker, PrereqArrows, SeedDialog,
 │   │                           # ApasImportDialog, icons
 │   ├── data/audit.json         # Generated data set (do not edit by hand)
-│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore, pdfLines)
+│   ├── data/samplePlans.json   # Generated UMD Duluth sample plans (do not edit by hand)
+│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore, pdfLines, genericApas, samplePlans)
 └── .github/workflows/ci.yml    # bun install, bun test, bun run build
 ```
 
@@ -217,16 +246,16 @@ graduation-flowchart/
 
 ## Tests
 
-`bun test` runs 62 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts`, `src/lib/auditStore.test.ts`, `src/lib/pdfLines.test.ts` and `src/lib/genericApas.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store/PDF-line suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, same-kind replacement that keeps an uploaded report of the other kind, single-report merge rules, apply/restore, plan reconciliation for newly taken courses, malformed stored overrides, `localStorage` persistence, re-evaluation after an uploaded report changes taken courses, and PDF text-item row reconstruction. The generic APAS suite covers Biology-style and dense Accounting-style reports, missing-requirement errors, generic runtime slots and taken labels, requirement evaluation with counts and minimum credits, restoring the bundled curriculum, and validation of stored generic audits.
+`bun test` runs 67 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts`, `src/lib/auditStore.test.ts`, `src/lib/pdfLines.test.ts`, `src/lib/genericApas.test.ts` and `src/lib/samplePlans.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store/PDF-line suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, same-kind replacement that keeps an uploaded report of the other kind, single-report merge rules, apply/restore, plan reconciliation for newly taken courses, malformed stored overrides, `localStorage` persistence, re-evaluation after an uploaded report changes taken courses, and PDF text-item row reconstruction. The generic APAS suite covers Biology-style and dense Accounting-style reports, missing-requirement errors, empty-box fallback for an unmatched program, sample-plan loading for Biology, requirement evaluation with counts and minimum credits, restoring the bundled curriculum, and validation of stored generic audits. The sample-plan suite checks the bundled UMD plans, matching for both example programs, degree-type mismatch handling, study-abroad preference and self-matching of every bundled title.
 
 ---
 
 ## Limitations and good practice
 
-- The detailed rules in `curriculum.ts` and `prereqs.ts` describe the bundled UMD Computer Engineering + Arts in Media Minor + Liberal Education plan. Generic APAS reports use the requirements parsed from that report as simpler pool requirements (count and/or minimum credits), with empty choice boxes distributed across future terms; they do not reconstruct the bundled program's hand-curated slot layout or special cases such as Senior Design.
+- The detailed rules in `curriculum.ts` and `prereqs.ts` describe the bundled UMD Computer Engineering + Arts in Media Minor + Liberal Education plan. Generic APAS reports use the requirements parsed from that report as simpler pool requirements (count and/or minimum credits); matched UMD sample plans seed those boxes best-effort, and unmatched programs fall back to empty boxes distributed across future terms. They do not reconstruct the bundled program's hand-curated slot layout or special cases such as Senior Design.
 - In generic mode, prerequisite and concurrency arrows exist only for courses in the curated `PREREQS` table; other courses show no arrows. Always confirm prerequisites, "or" options, exceptions and consent requirements with an advisor.
 - Course titles, credits and offering terms stay on the bundled catalog for both bundled and generic reports. New courses from a later catalog year show unknown-metadata warnings and zero credits, and AP/transfer exceptions outside the listed pools may leave boxes open. Scanned PDFs need pasted text.
-- A generic upload replaces the whole active curriculum and resets the plan to empty choice boxes; save a plan or seed code first if you want to keep it. Only one generic report is active at a time.
+- A generic upload replaces the whole active curriculum and resets the plan to the matched UMD sample plan when one exists (otherwise empty choice boxes); save a plan or seed code first if you want to keep it. Only one generic report is active at a time. Sample plans are general templates, not personalized audits; a sheet row can raise an offering or prerequisite warning when the catalog differs.
 - Always click `Save .json` or copy a seed code before changing plans; browser storage is per browser and can be cleared.
 - The app does not write to APAS or register you for classes.
 

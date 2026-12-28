@@ -4,6 +4,9 @@ import {
   FIRST_PLAN_TERM,
   SLOT_BY_ID,
   SLOT_DEFS,
+  activeSamplePlanFinalTerm,
+  activeSamplePlanUsesSummer,
+  defaultExtraCourses,
 } from "./curriculum";
 import { addTerms, isTermId, termIndex } from "./terms";
 import type { ExtraCourse, PlanInputs, PlanState, SlotState } from "./types";
@@ -19,11 +22,16 @@ export function defaultSlotState(): Record<string, SlotState> {
 }
 
 export function createDefaultState(): PlanState {
+  const sampleFinal = activeSamplePlanFinalTerm();
   return {
     version: STATE_VERSION,
-    inputs: { ...DEFAULT_INPUTS },
+    inputs: {
+      ...DEFAULT_INPUTS,
+      ...(sampleFinal ? { expectedFinal: sampleFinal } : {}),
+      ...(activeSamplePlanUsesSummer() ? { includeSummer: true } : {}),
+    },
     slots: defaultSlotState(),
-    extras: [],
+    extras: defaultExtraCourses(),
   };
 }
 
@@ -38,7 +46,7 @@ export type PlanAction =
   | { type: "moveExtra"; id: string; term: string }
   | { type: "removeExtra"; id: string }
   | { type: "removeTakenFromPlan"; codes: string[] }
-  | { type: "resetPlan" }
+  | { type: "resetPlan"; inputs?: Partial<PlanInputs> }
   | { type: "loadState"; state: PlanState };
 
 function nextExtraId(extras: ExtraCourse[]): string {
@@ -176,7 +184,12 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
     }
 
     case "resetPlan":
-      return { ...state, slots: defaultSlotState(), extras: [] };
+      return {
+        ...state,
+        inputs: action.inputs ? sanitizeInputs({ ...state.inputs, ...action.inputs }) : state.inputs,
+        slots: defaultSlotState(),
+        extras: defaultExtraCourses(),
+      };
 
     case "loadState":
       return action.state;

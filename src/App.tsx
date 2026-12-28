@@ -19,10 +19,14 @@ import {
   AUDIT,
   SLOT_BY_ID,
   activeProgramName,
+  activeSamplePlan,
+  activeSamplePlanFinalTerm,
+  activeSamplePlanUsesSummer,
   creditsOf,
   curriculumSignature,
   isGenericCurriculum,
 } from "./lib/curriculum";
+import { UMD_SAMPLE_PLANS_SOURCE } from "./lib/samplePlans";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
 import { createDefaultState, planReducer } from "./lib/state";
 import { termLabel } from "./lib/terms";
@@ -190,8 +194,16 @@ export default function App() {
     applyAuditOverride(override);
     const nextSignature = curriculumSignature();
     const resetNeeded = previousSignature !== nextSignature || Boolean(override.generic);
-    if (resetNeeded) dispatch({ type: "resetPlan" });
-    else if (removed > 0) dispatch({ type: "removeTakenFromPlan", codes: [...takenCodes] });
+    const samplePlan = override.generic ? activeSamplePlan() : null;
+    if (resetNeeded) {
+      const sampleFinal = override.generic ? activeSamplePlanFinalTerm() : null;
+      dispatch({
+        type: "resetPlan",
+        inputs: sampleFinal
+          ? { expectedFinal: sampleFinal, ...(activeSamplePlanUsesSummer() ? { includeSummer: true } : {}) }
+          : undefined,
+      });
+    } else if (removed > 0) dispatch({ type: "removeTakenFromPlan", codes: [...takenCodes] });
     setAudit((prev) => ({ override, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
@@ -200,7 +212,9 @@ export default function App() {
         override.sources.length === 1 ? "" : "s"
       } · ${override.taken.length} taken courses${
         resetNeeded
-          ? " · plan reset for the uploaded program"
+          ? samplePlan
+            ? ` · loaded UMD sample plan (${samplePlan.title})`
+            : " · plan reset for the uploaded program"
           : removed > 0
             ? ` · removed ${removed} planned duplicate${removed === 1 ? "" : "s"}`
             : ""
@@ -236,9 +250,22 @@ export default function App() {
             dispatch={dispatch}
             onOpenApas={() => setApasOpen(true)}
             onReset={() => {
-              dispatch({ type: "resetPlan" });
+              const sampleFinal = isGenericCurriculum() ? activeSamplePlanFinalTerm() : null;
+              dispatch({
+                type: "resetPlan",
+                inputs: sampleFinal
+                  ? { expectedFinal: sampleFinal, ...(activeSamplePlanUsesSummer() ? { includeSummer: true } : {}) }
+                  : undefined,
+              });
               setFocusUid(null);
-              showToast(isGenericCurriculum() ? "Reset to empty requirement boxes" : "Reset to the sample 7-semester plan");
+              const sample = isGenericCurriculum() ? activeSamplePlan() : null;
+              showToast(
+                isGenericCurriculum()
+                  ? sample
+                    ? `Reset to UMD sample plan (${sample.title})`
+                    : "Reset to empty requirement boxes"
+                  : "Reset to the sample 7-semester plan",
+              );
             }}
           />
           <SummaryPanel state={state} evaluation={evaluation} dispatch={dispatch} />
@@ -260,7 +287,11 @@ export default function App() {
           </span>
           <span className="footer-meta">
             {audit.override?.generic
-              ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")} for ${activeProgramName() ?? audit.override.generic.program}. Pools and requirement counts come from the upload; titles, credits and offering terms come from the bundled UMD catalog export (subjects missing from the export show as unknown).`
+              ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")} for ${activeProgramName() ?? audit.override.generic.program}.${
+                  activeSamplePlan()
+                    ? ` UMD Duluth sample plan: ${activeSamplePlan()!.title} (${UMD_SAMPLE_PLANS_SOURCE}).`
+                    : ""
+                } Pools and requirement counts come from the upload; titles, credits and offering terms come from the bundled UMD catalog export (subjects missing from the export show as unknown).`
               : audit.override
                 ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")}${
                     auditSourceSummary.keptBundled.length > 0

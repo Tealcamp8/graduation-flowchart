@@ -1,6 +1,8 @@
 import auditJson from "../data/audit.json";
+import { findSamplePlan } from "./samplePlans";
+import type { SamplePlanSeason, SamplePlanTerm, UmdSamplePlan } from "./samplePlans";
 import { apasTermToId, parseTerm, termIndex, termsBetween } from "./terms";
-import type { AuditData, ParsedRequirement, PlanInputs, Section, TakenCourse } from "./types";
+import type { AuditData, ExtraCourse, ParsedRequirement, PlanInputs, Section, TakenCourse } from "./types";
 
 /** Data extracted from the APAS reports and catalog export by scripts/build-data.py. */
 export const AUDIT = auditJson as unknown as AuditData;
@@ -831,6 +833,10 @@ const BUNDLED_SNAPSHOT = {
 };
 
 let activeGenericProgram: string | null = null;
+let activeUmdSamplePlan: UmdSamplePlan | null = null;
+let genericSampleExtras: ExtraCourse[] = [];
+let genericSampleFinalTerm: string | null = null;
+let genericSampleUsesSummer = false;
 
 /** Identifier for the active requirement layout; changes trigger a plan reset. */
 export function curriculumSignature(): string {
@@ -845,6 +851,25 @@ export function activeProgramName(): string | null {
   return activeGenericProgram;
 }
 
+/** Official UMD sample plan matched to the active generic APAS program, if any. */
+export function activeSamplePlan(): UmdSamplePlan | null {
+  return activeUmdSamplePlan;
+}
+
+/** Last term used by the loaded sample plan (suggested expected final semester). */
+export function activeSamplePlanFinalTerm(): string | null {
+  return genericSampleFinalTerm;
+}
+
+export function activeSamplePlanUsesSummer(): boolean {
+  return genericSampleUsesSummer;
+}
+
+/** Extra (non-requirement) sample-plan courses that reset/create-default should load. */
+export function defaultExtraCourses(): ExtraCourse[] {
+  return genericSampleExtras.map((extra) => ({ ...extra }));
+}
+
 function genericCreditFor(code: string, taken: TakenCourse[]): number {
   const cat = AUDIT.catalog[code];
   if (cat && typeof cat.credits === "number") return cat.credits;
@@ -852,10 +877,358 @@ function genericCreditFor(code: string, taken: TakenCourse[]): number {
   return row ? row.credits : 0;
 }
 
+/** Remaining empty boxes a requirement needs given the courses already counted. */
+function genericNeed(
+  def: RequirementDef,
+  codes: Set<string>,
+  taken: TakenCourse[],
+  allowed: Set<string>,
+): number {
+  const matched = [...codes].filter((code) => allowed.has(code));
+  const credits = matched.reduce((sum, code) => sum + genericCreditFor(code, taken), 0);
+  const allKnown = matched.every((code) => {
+    const cat = AUDIT.catalog[code];
+    return Boolean(cat && typeof cat.credits === "number") || taken.some((t) => t.code === code);
+  });
+  const countMet = def.count === undefined || matched.length >= def.count;
+  const creditsMet =
+    def.minCredits === undefined ||
+    credits >= def.minCredits ||
+    (!allKnown && matched.length > 0 && def.count !== undefined);
+  let remaining = 0;
+  if (def.count !== undefined) {
+    if (!countMet) remaining = def.count - matched.length;
+    else if (!creditsMet) remaining = 1;
+  } else if (def.minCredits !== undefined) {
+    if (!creditsMet) remaining = Math.max(1, Math.ceil((def.minCredits - credits) / 3));
+  } else {
+    remaining = matched.length > 0 ? 0 : 1;
+  }
+  return Math.max(0, Math.min(remaining, 20));
+}
+
+interface DraftSlot {
+  requirementId: string;
+  section: Section;
+  boxLabel: string;
+  poolKeys: string[];
+  defaultCourse: string | null;
+  defaultTerm: string;
+  order: number;
+}
+
+interface PendingExtra {
+  code: string;
+  term: string;
+}
+
+const SAMPLE_PLAN_CALENDAR = termsBetween(FIRST_PLAN_TERM, "F2040");
+
+function nextSampleTerm(previous: string | null, season: SamplePlanSeason): string {
+  const code = season === "fall" ? "F" : season === "spring" ? "SP" : "SU";
+  const previousIndex = previous ? termIndex(previous) : -Infinity;
+  const match = SAMPLE_PLAN_CALENDAR.find(
+    (term) => termIndex(term) > previousIndex && parseTerm(term).season === code,
+  );
+  return match ?? SAMPLE_PLAN_CALENDAR[SAMPLE_PLAN_CALENDAR.length - 1] ?? FIRST_PLAN_TERM;
+}
+
+function normalizedWords(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function isPureElectivePlaceholder(label: string): boolean {
+  const lower = label.toLowerCase().replace(/\s+/g, " ").trim();
+  if (/^(elective|elective course)$/.test(lower)) return true;
+  if (/minor\s*\/?\s*elective|minor or second major|course for minor/.test(lower)) return true;
+  return false;
+}
+
+/** Score a sample-plan placeholder row against a parsed APAS requirement. */
+function placeholderMatchScore(def: RequirementDef, label: string, le: string): number {
+  if (isPureElectivePlaceholder(label)) return 0;
+  const text = label.toLowerCase();
+  const leUpper = le.toUpperCase();
+  const dl = def.label.toLowerCase();
+  const lided = def.section === "lided";
+  let score = 0;
+  const add = (value: number) => {
+    if (value > score) score = value;
+  };
+
+  if (/\boral\b|oral communication|public speaking/.test(text) && /oral/.test(dl) && lided) add(120);
+  if (/\bwrit|writing/.test(text) && /writing/.test(dl) && lided) add(120);
+  if (/theoriz|race,? power|racial/.test(text) && /race|theoriz/.test(dl) && lided) add(120);
+  if (/fine art/.test(text) && /fine art/.test(dl) && lided) add(120);
+  if (/humanit/.test(text) && /humanit/.test(dl) && lided) add(120);
+  if (/social scien/.test(text) && /social scien/.test(dl) && lided) add(120);
+  if (/natural scien/.test(text) && /natural scien/.test(dl) && lided) add(120);
+  if (/cultural divers/.test(text) && /cultural divers/.test(dl) && lided) add(120);
+  if (/global persp/.test(text) && /global persp/.test(dl) && lided) add(120);
+  if (/\bstat/.test(text) && /statistic/.test(dl)) add(100);
+  if (/\bmath|logic|quantitative/.test(text) && /math|statistic/.test(dl)) add(90);
+  if (/bio elective|biology elective|major elective/.test(text) && /elective/.test(dl)) add(100);
+
+  if (/\bOCL\b/.test(leUpper) && /oral/.test(dl) && lided) add(130);
+  if (/\bWIL\b/.test(leUpper) && /writing/.test(dl) && lided) add(130);
+  if (/\bRPJ\b/.test(leUpper) && /race|theoriz/.test(dl) && lided) add(130);
+  if (/\bFA\b/.test(leUpper) && /fine art/.test(dl) && lided) add(130);
+  if (/\bHUM\b/.test(leUpper) && /humanit/.test(dl) && lided) add(130);
+  if (/\bSS\b/.test(leUpper) && /social scien/.test(dl) && lided) add(130);
+  if (/\bNS\b/.test(leUpper) && /natural scien/.test(dl) && lided) add(130);
+  if (/\bCD\b/.test(leUpper) && /cultural divers/.test(dl) && lided) add(130);
+  if (/\bGP\b/.test(leUpper) && /global persp/.test(dl) && lided) add(130);
+  if (/\bLQR\b/.test(leUpper) && /math|statistic|logic/.test(dl)) add(100);
+
+  const stopWords = new Set([
+    "le", "requirement", "choose", "from", "list", "of", "approved", "courses", "course",
+    "and", "or", "the", "with", "a", "in", "to", "for", "lab",
+  ]);
+  const placeholderWords = normalizedWords(label).filter((w) => !stopWords.has(w) && w.length > 2);
+  const defWords = normalizedWords(def.label).filter((w) => !stopWords.has(w) && w.length > 2);
+  const common = placeholderWords.filter((w) => defWords.includes(w)).length;
+  if (common > 0) score += common * 15;
+  return score;
+}
+
+function blankDraft(def: RequirementDef, course: string | null): DraftSlot {
+  return {
+    requirementId: def.id,
+    section: def.section,
+    boxLabel: def.label,
+    poolKeys: [...(def.poolKeys ?? [])],
+    defaultCourse: course,
+    defaultTerm: "",
+    order: 0,
+  };
+}
+
+function finalizeSlots(drafts: DraftSlot[]): SlotDef[] {
+  return drafts.map((draft, index) => ({
+    id: `gen-slot-${index + 1}`,
+    requirementId: draft.requirementId,
+    section: draft.section,
+    boxLabel: draft.boxLabel,
+    poolKeys: [...draft.poolKeys],
+    defaultCourse: draft.defaultCourse,
+    defaultTerm: draft.defaultTerm,
+    order: draft.order,
+  }));
+}
+
+function buildGenericSlots(
+  defs: RequirementDef[],
+  taken: TakenCourse[],
+  samplePlan: UmdSamplePlan | null,
+): { slots: SlotDef[]; extras: ExtraCourse[]; finalTerm: string | null; usesSummer: boolean; matchedSample: boolean } {
+  const takenCodes = new Set(taken.map((t) => t.code));
+  const allowedByDef = new Map<string, Set<string>>();
+  const initialNeed = new Map<string, number>();
+  for (const def of defs) {
+    const allowed = new Set(unionPools(def.poolKeys ?? [], AUDIT));
+    allowedByDef.set(def.id, allowed);
+    initialNeed.set(def.id, genericNeed(def, takenCodes, taken, allowed));
+  }
+
+  if (!samplePlan) {
+    const pending: RequirementDef[] = [];
+    for (const def of defs) {
+      for (let n = 0; n < (initialNeed.get(def.id) ?? 0); n += 1) pending.push(def);
+    }
+    const terms = termsBetween(FIRST_PLAN_TERM, BOARD_END_FLOOR).filter((term) => parseTerm(term).season !== "SU");
+    const perTerm = Math.max(1, Math.ceil(pending.length / terms.length));
+    const termOrder = new Map<string, number>();
+    const drafts: DraftSlot[] = pending.map((def, index) => {
+      const term = terms[Math.min(terms.length - 1, Math.floor(index / Math.max(1, perTerm)))] ?? FIRST_PLAN_TERM;
+      const order = (termOrder.get(term) ?? 0) + 1;
+      termOrder.set(term, order);
+      const draft = blankDraft(def, null);
+      draft.defaultTerm = term;
+      draft.order = order;
+      return draft;
+    });
+    return { slots: finalizeSlots(drafts), extras: [], finalTerm: null, usesSummer: false, matchedSample: false };
+  }
+
+  // 1. Match concrete sample-plan courses to unmet requirement boxes (or to
+  //    free-course extras when no requirement needs them).
+  const budget = new Map(initialNeed);
+  const concreteDrafts: DraftSlot[] = [];
+  const concreteCodes = new Set<string>();
+  const usedCodes = new Set(takenCodes);
+  const assignments = new Map<string, { drafts: DraftSlot[]; extras: PendingExtra[] }>();
+  const bucketFor = (key: string) => {
+    let bucket = assignments.get(key);
+    if (!bucket) {
+      bucket = { drafts: [], extras: [] };
+      assignments.set(key, bucket);
+    }
+    return bucket;
+  };
+  const keyFor = (term: SamplePlanTerm) => `${term.year}:${term.season}`;
+
+  for (const term of samplePlan.terms) {
+    for (const row of term.courses) {
+      if (!row.code) continue;
+      const code = row.code;
+      if (usedCodes.has(code)) continue;
+      let owner: RequirementDef | null = null;
+      for (const def of defs) {
+        if ((budget.get(def.id) ?? 0) <= 0) continue;
+        if (!allowedByDef.get(def.id)?.has(code)) continue;
+        owner = def;
+        break;
+      }
+      if (owner) {
+        budget.set(owner.id, (budget.get(owner.id) ?? 0) - 1);
+        const draft = blankDraft(owner, code);
+        concreteDrafts.push(draft);
+        bucketFor(keyFor(term)).drafts.push(draft);
+        usedCodes.add(code);
+        concreteCodes.add(code);
+      } else {
+        const info = AUDIT.catalog[code];
+        if (!info || typeof info.credits !== "number") continue;
+        bucketFor(keyFor(term)).extras.push({ code, term: "" });
+        usedCodes.add(code);
+        concreteCodes.add(code);
+      }
+    }
+  }
+
+  // 2. Recompute what each requirement still needs after both taken courses
+  //    and the sample plan's concrete courses (global coverage).
+  const coveredCodes = new Set([...takenCodes, ...concreteCodes]);
+  const needs = new Map<string, number>();
+  for (const def of defs) {
+    needs.set(def.id, genericNeed(def, coveredCodes, taken, allowedByDef.get(def.id) ?? new Set()));
+  }
+
+  // 3. Walk the sample plan in order. Placeholders become dotted choice
+  //    boxes; terms with no usable row are skipped (compacting the schedule).
+  const placeholderDrafts: DraftSlot[] = [];
+  const extras: PendingExtra[] = [];
+  const termOrder = new Map<string, number>();
+  const assignDraftTerm = (draft: DraftSlot, term: string) => {
+    const order = (termOrder.get(term) ?? 0) + 1;
+    termOrder.set(term, order);
+    draft.defaultTerm = term;
+    draft.order = order;
+  };
+  let lastAssignedTerm: string | null = null;
+  let usesSummer = false;
+
+  for (const term of samplePlan.terms) {
+    const bucket = assignments.get(keyFor(term));
+    const ordinaryDrafts = bucket?.drafts ?? [];
+    const ordinaryExtras = bucket?.extras ?? [];
+    const newPlaceholders: DraftSlot[] = [];
+
+    for (const row of term.courses) {
+      if (row.code) continue;
+      if (isPureElectivePlaceholder(row.label)) continue;
+      let bestDef: RequirementDef | null = null;
+      let bestScore = 0;
+      for (const def of defs) {
+        if ((needs.get(def.id) ?? 0) <= 0) continue;
+        const score = placeholderMatchScore(def, row.label, row.le);
+        if (score > bestScore) {
+          bestScore = score;
+          bestDef = def;
+        }
+      }
+      if (!bestDef || bestScore < 10) continue;
+      needs.set(bestDef.id, (needs.get(bestDef.id) ?? 0) - 1);
+      const draft = blankDraft(bestDef, null);
+      newPlaceholders.push(draft);
+    }
+
+    if (ordinaryDrafts.length === 0 && ordinaryExtras.length === 0 && newPlaceholders.length === 0) continue;
+    const target = nextSampleTerm(lastAssignedTerm, term.season);
+    lastAssignedTerm = target;
+    if (parseTerm(target).season === "SU") usesSummer = true;
+    for (const draft of ordinaryDrafts) assignDraftTerm(draft, target);
+    for (const draft of newPlaceholders) {
+      assignDraftTerm(draft, target);
+      placeholderDrafts.push(draft);
+    }
+    for (const extra of ordinaryExtras) {
+      extra.term = target;
+      extras.push(extra);
+    }
+  }
+
+  // 4. Requirements the sample plan did not cover still get their open boxes,
+  //    spread across the terms with the fewest planned slots.
+  const leftoverDrafts: DraftSlot[] = [];
+  for (const def of defs) {
+    const count = Math.max(0, needs.get(def.id) ?? 0);
+    for (let n = 0; n < count; n += 1) leftoverDrafts.push(blankDraft(def, null));
+  }
+
+  const allPlacedDrafts = [...concreteDrafts, ...placeholderDrafts];
+  const loadByTerm = new Map<string, number>();
+  for (const draft of allPlacedDrafts) {
+    loadByTerm.set(draft.defaultTerm, (loadByTerm.get(draft.defaultTerm) ?? 0) + 1);
+  }
+  for (const extra of extras) {
+    loadByTerm.set(extra.term, (loadByTerm.get(extra.term) ?? 0) + 1);
+  }
+  const endTerm =
+    lastAssignedTerm && termIndex(lastAssignedTerm) > termIndex(BOARD_END_FLOOR)
+      ? lastAssignedTerm
+      : BOARD_END_FLOOR;
+  const spreadTerms = termsBetween(FIRST_PLAN_TERM, endTerm).filter((term) => parseTerm(term).season !== "SU");
+  for (const draft of leftoverDrafts) {
+    let bestTerm = spreadTerms[0] ?? FIRST_PLAN_TERM;
+    for (const term of spreadTerms) {
+      if ((loadByTerm.get(term) ?? 0) < (loadByTerm.get(bestTerm) ?? 0)) bestTerm = term;
+    }
+    assignDraftTerm(draft, bestTerm);
+    loadByTerm.set(bestTerm, (loadByTerm.get(bestTerm) ?? 0) + 1);
+  }
+
+  const drafts = [...concreteDrafts, ...placeholderDrafts, ...leftoverDrafts];
+  const slots = finalizeSlots(drafts);
+  const finalExtras: ExtraCourse[] = extras.map((extra, index) => ({
+    id: `x${index + 1}`,
+    code: extra.code,
+    term: extra.term,
+  }));
+
+  let finalTerm: string | null = null;
+  let finalIndex = -Infinity;
+  for (const slot of slots) {
+    const idx = termIndex(slot.defaultTerm);
+    if (idx > finalIndex) {
+      finalIndex = idx;
+      finalTerm = slot.defaultTerm;
+    }
+  }
+  for (const extra of finalExtras) {
+    const idx = termIndex(extra.term);
+    if (idx > finalIndex) {
+      finalIndex = idx;
+      finalTerm = extra.term;
+    }
+  }
+
+  return { slots, extras: finalExtras, finalTerm, usesSummer, matchedSample: true };
+}
+
 /**
  * Replace the requirement definitions, template slots and taken labels with
  * those parsed from an arbitrary APAS report. The bundled data is kept in a
  * snapshot and can be restored with restoreBundledCurriculum().
+ *
+ * When the APAS program name matches an official UMD Duluth sample plan, the
+ * plan's courses and terms seed the template boxes. Otherwise every remaining
+ * requirement gets an empty dotted choice box across the default future terms.
  */
 export function applyGenericCurriculum(
   program: string,
@@ -876,58 +1249,9 @@ export function applyGenericCurriculum(
     return def;
   });
 
-  const takenCodes = taken.map((t) => t.code);
-  const newSlots: SlotDef[] = [];
-  const terms = termsBetween(FIRST_PLAN_TERM, BOARD_END_FLOOR).filter((term) => parseTerm(term).season !== "SU");
-
-  interface PendingSlot {
-    def: RequirementDef;
-  }
-  const pendingSlots: PendingSlot[] = [];
-
-  for (const def of defs) {
-    const allowed = new Set(unionPools(def.poolKeys ?? [], AUDIT));
-    const matched = [...new Set(takenCodes.filter((code) => allowed.has(code)))];
-    const matchedCredits = matched.reduce((sum, code) => sum + genericCreditFor(code, taken), 0);
-    const allKnown = matched.every((code) => {
-      const cat = AUDIT.catalog[code];
-      return Boolean(cat && typeof cat.credits === "number") || taken.some((t) => t.code === code);
-    });
-    let remaining = 0;
-    if (def.count !== undefined) {
-      const countMet = matched.length >= def.count;
-      const creditsMet = def.minCredits === undefined || matchedCredits >= def.minCredits || (!allKnown && matched.length > 0);
-      if (!countMet) remaining = def.count - matched.length;
-      else if (!creditsMet) remaining = 1;
-    } else if (def.minCredits !== undefined) {
-      const creditsMet = matchedCredits >= def.minCredits || (!allKnown && matched.length > 0);
-      if (!creditsMet) {
-        remaining = Math.max(1, Math.ceil((def.minCredits - matchedCredits) / 3));
-      }
-    } else {
-      remaining = matched.length > 0 ? 0 : 1;
-    }
-    remaining = Math.max(0, Math.min(remaining, 20));
-    for (let n = 0; n < remaining; n += 1) pendingSlots.push({ def });
-  }
-
-  const perTerm = Math.max(1, Math.ceil(pendingSlots.length / terms.length));
-  const termOrderCount = new Map<string, number>();
-  pendingSlots.forEach((item, index) => {
-    const term = terms[Math.min(terms.length - 1, Math.floor(index / Math.max(1, perTerm)))] ?? FIRST_PLAN_TERM;
-    const order = (termOrderCount.get(term) ?? 0) + 1;
-    termOrderCount.set(term, order);
-    newSlots.push({
-      id: `gen-slot-${newSlots.length + 1}`,
-      requirementId: item.def.id,
-      section: item.def.section,
-      boxLabel: item.def.label,
-      poolKeys: [...(item.def.poolKeys ?? [])],
-      defaultCourse: null,
-      defaultTerm: term,
-      order,
-    });
-  });
+  const samplePlan = findSamplePlan(program);
+  const built = buildGenericSlots(defs, taken, samplePlan);
+  const newSlots = built.slots;
 
   REQUIREMENTS.splice(0, REQUIREMENTS.length, ...defs);
   for (const key of Object.keys(REQUIREMENT_BY_ID)) delete REQUIREMENT_BY_ID[key];
@@ -958,6 +1282,10 @@ export function applyGenericCurriculum(
   SECTION_META.minor = { label: "Minor", blurb: program };
   SECTION_META.support = { label: "Support", blurb: "Prior credit / free elective" };
   activeGenericProgram = program;
+  activeUmdSamplePlan = built.matchedSample ? samplePlan : null;
+  genericSampleExtras = built.extras;
+  genericSampleFinalTerm = built.finalTerm;
+  genericSampleUsesSummer = built.usesSummer;
 }
 
 /** Put the bundled CE + Arts curriculum definitions back in memory. */
@@ -976,4 +1304,8 @@ export function restoreBundledCurriculum(): void {
     SECTION_META[section] = { ...BUNDLED_SNAPSHOT.sectionMeta[section] };
   }
   activeGenericProgram = null;
+  activeUmdSamplePlan = null;
+  genericSampleExtras = [];
+  genericSampleFinalTerm = null;
+  genericSampleUsesSummer = false;
 }

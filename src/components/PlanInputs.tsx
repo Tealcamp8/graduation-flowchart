@@ -1,4 +1,5 @@
-import { AUDIT, isGenericCurriculum } from "../lib/curriculum";
+import { AUDIT, activeSamplePlan, isGenericCurriculum } from "../lib/curriculum";
+import { UMD_SAMPLE_PLANS_SOURCE } from "../lib/samplePlans";
 import { termLabel } from "../lib/terms";
 import { UploadIcon } from "./icons";
 import type { PlanInputs as Inputs, PlanState } from "../lib/types";
@@ -15,6 +16,8 @@ interface PlanInputsProps {
 export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanInputsProps) {
   const { inputs } = state;
   const choices = expectedFinalChoices(state);
+  const generic = isGenericCurriculum();
+  const samplePlan = generic ? activeSamplePlan() : null;
 
   const setInputs = (patch: Partial<Inputs>) => dispatch({ type: "setInputs", patch });
 
@@ -46,7 +49,7 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanIn
             {choices.map((term) => (
               <option key={term} value={term}>
                 {termLabel(term)}
-                {term === "F2030" && !isGenericCurriculum() ? " · sample plan" : ""}
+                {term === "F2030" && !generic ? " · sample plan" : ""}
               </option>
             ))}
           </select>
@@ -109,10 +112,34 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanIn
       </div>
 
       <div className="inputs-foot">
-        <div className="source-note" title={AUDIT.meta.sources.map((s) => s.file).join(" · ")}>
-          <span className="source-dot" />
-          Built from {AUDIT.meta.sources.length} sources:{" "}
-          {AUDIT.meta.sources.map((s) => s.file.replace(/\.(html|pdf|csv)$/i, "")).join(" · ")}
+        <div className="inputs-source-stack">
+          <div className="source-note" title={AUDIT.meta.sources.map((s) => s.file).join(" · ")}>
+            <span className="source-dot" />
+            Built from {AUDIT.meta.sources.length} sources:{" "}
+            {AUDIT.meta.sources.map((s) => s.file.replace(/\.(html|pdf|csv)$/i, "")).join(" · ")}
+          </div>
+          {generic && (
+            <div
+              className="source-note sample-plan-note"
+              title={
+                samplePlan
+                  ? `Official UMD Duluth sample plan from ${UMD_SAMPLE_PLANS_SOURCE}`
+                  : `No matching plan on ${UMD_SAMPLE_PLANS_SOURCE}`
+              }
+            >
+              <span className="source-dot sample-plan-dot" />
+              {samplePlan ? (
+                <>
+                  UMD sample plan:{" "}
+                  <a href={samplePlan.sheet} target="_blank" rel="noreferrer">
+                    {samplePlan.title}
+                  </a>
+                </>
+              ) : (
+                <>No matching UMD Duluth sample plan — using empty choice boxes</>
+              )}
+            </div>
+          )}
         </div>
         <div className="inputs-actions">
           <button
@@ -128,12 +155,14 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanIn
             className="btn btn-small btn-ghost"
             onClick={onReset}
             title={
-              isGenericCurriculum()
-                ? "Reset the uploaded program to its empty requirement boxes (inputs are kept)"
+              generic
+                ? samplePlan
+                  ? "Reset the uploaded program to its matched UMD Duluth sample plan (inputs are kept)"
+                  : "Reset the uploaded program to its empty requirement boxes (inputs are kept)"
                 : "Restore the recommended 7-semester plan (inputs are kept)"
             }
           >
-            {isGenericCurriculum() ? "Reset choice boxes" : "Reset to sample plan"}
+            {samplePlan ? "Reset to UMD sample plan" : generic ? "Reset choice boxes" : "Reset to sample plan"}
           </button>
         </div>
       </div>
