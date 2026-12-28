@@ -2216,11 +2216,15 @@ code {
 
 .apas-modal {
   width: min(720px, 100%);
-  overflow-y: auto;
+}
+
+.apas-modal:focus {
+  outline: none;
 }
 
 .apas-body {
   overflow-y: auto;
+  min-height: 0;
 }
 
 .apas-current {
@@ -2309,6 +2313,22 @@ code {
   border-radius: 10px;
   background: var(--danger-bg);
   border: 1px solid var(--danger-border, transparent);
+}
+
+.apas-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.apas-confirm input {
+  margin-top: 2px;
+  accent-color: var(--accent);
 }
 
 .apas-source-list {

@@ -12,16 +12,20 @@ import type { AuditData, TakenCourse } from "./types";
  */
 
 export const AUDIT_STORAGE_KEY = "gradflow-audit-v1";
+const STORAGE_VERSION = 2 as const;
 
-export interface AuditSourceLabel {
+/** One applied APAS report: where it came from and what was parsed. */
+export interface AuditSource {
   name: string;
-  kind: ReportKind;
+  report: ParsedReport;
 }
 
 export interface AuditOverride {
-  version: 1;
+  version: 2;
   loadedAt: string;
-  sources: AuditSourceLabel[];
+  /** Applied reports, at most one major and one minor, newest per kind. */
+  sources: AuditSource[];
+  /** Derived from the applied reports (not stored in localStorage). */
   taken: TakenCourse[];
   pools: Record<string, string[]>;
 }
@@ -32,6 +36,11 @@ export interface ParsedSource {
   report: ParsedReport;
 }
 
+export interface AuditSourceSummary {
+  uploaded: string[];
+  keptBundled: string[];
+}
+
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const BASE_TAKEN: TakenCourse[] = clone(AUDIT.taken);
@@ -40,6 +49,13 @@ const BASE_META: AuditData["meta"] = clone(AUDIT.meta);
 
 const BUNDLED_MINOR_TAKEN = BASE_TAKEN.filter((t) => TAKEN_LABELS[t.code]?.[0]?.section === "minor");
 const BUNDLED_MAJOR_TAKEN = BASE_TAKEN.filter((t) => TAKEN_LABELS[t.code]?.[0]?.section !== "minor");
+
+const PROGRAM_NAMES: Record<ReportKind, string> = {
+  major: "Computer Engineering BSCpE",
+  minor: "Arts in Media Minor",
+};
+
+let nextSourceId = 0;
 
 function termOrder(term: string): number {
   const id = apasTermToId(term);
@@ -59,14 +75,40 @@ export function mergeTaken(lists: TakenCourse[][]): TakenCourse[] {
     .sort((a, b) => termOrder(a.term) - termOrder(b.term) || a.code.localeCompare(b.code));
 }
 
-/**
- * Build an effective data set from the parsed sources.
- * - Both reports present: both replace the bundled reports.
- * - Only one kind present: the other kind keeps the bundled data.
- */
-export function buildAuditOverride(sources: ParsedSource[]): AuditOverride {
-  const major = [...sources].reverse().find((s) => s.report.kind === "major");
-  const minor = [...sources].reverse().find((s) => s.report.kind === "minor");
+function bundledKindOf(source: AuditData["meta"]["sources"][number]): ReportKind | null {
+  if (source.kind !== "apas") return null;
+  return source.program.includes("Minor") ? "minor" : "major";
+}
+
+/** Add or replace parsed reports, keeping at most one major and one minor. */
+export function upsertParsedSources(
+  current: ParsedSource[],
+  incoming: ParsedReport[],
+  name: string,
+): ParsedSource[] {
+  const byKind = new Map<ReportKind, ParsedSource>();
+  for (const source of current) byKind.set(source.report.kind, source);
+  for (const report of incoming) {
+    nextSourceId += 1;
+    byKind.set(report.kind, { id: `source-${nextSourceId}`, name, report });
+  }
+  return (["major", "minor"] as ReportKind[])
+    .map((kind) => byKind.get(kind))
+    .filter((source): source is ParsedSource => Boolean(source));
+}
+
+function canonicalSources(sources: { name: string; report: ParsedReport }[]): AuditSource[] {
+  const byKind = new Map<ReportKind, AuditSource>();
+  for (const source of sources) byKind.set(source.report.kind, { name: source.name, report: clone(source.report) });
+  return (["major", "minor"] as ReportKind[])
+    .map((kind) => byKind.get(kind))
+    .filter((source): source is AuditSource => Boolean(source));
+}
+
+function buildFromSources(sources: AuditSource[], loadedAt: string): AuditOverride {
+  const canonical = canonicalSources(sources);
+  const major = canonical.find((s) => s.report.kind === "major");
+  const minor = canonical.find((s) => s.report.kind === "minor");
 
   const pools = clone(BASE_POOLS);
   if (major) {
@@ -87,16 +129,36 @@ export function buildAuditOverride(sources: ParsedSource[]): AuditOverride {
     taken = mergeTaken([BASE_TAKEN]);
   }
 
-  const labels: AuditSourceLabel[] = [];
-  if (major) labels.push({ name: major.name, kind: "major" });
-  if (minor) labels.push({ name: minor.name, kind: "minor" });
-
   return {
-    version: 1,
-    loadedAt: new Date().toISOString(),
-    sources: labels,
+    version: STORAGE_VERSION,
+    loadedAt,
+    sources: canonical,
     taken,
     pools,
+  };
+}
+
+/**
+ * Build an effective data set from parsed reports.
+ * - Both reports present: both replace the bundled reports.
+ * - Only one kind present: the other kind keeps the bundled data.
+ */
+export function buildAuditOverride(sources: ParsedSource[]): AuditOverride {
+  return buildFromSources(sources, new Date().toISOString());
+}
+
+/** Where the current APAS data comes from, for the footer and source note. */
+export function getAuditSourceSummary(override: AuditOverride | null): AuditSourceSummary {
+  if (!override) return { uploaded: [], keptBundled: [] };
+  const uploadedKinds = new Set(override.sources.map((s) => s.report.kind));
+  return {
+    uploaded: override.sources.map((s) => s.name),
+    keptBundled: BASE_META.sources
+      .filter((s) => {
+        const kind = bundledKindOf(s);
+        return kind !== null && !uploadedKinds.has(kind);
+      })
+      .map((s) => s.file),
   };
 }
 
@@ -104,12 +166,13 @@ export function buildAuditOverride(sources: ParsedSource[]): AuditOverride {
 export function applyAuditOverride(override: AuditOverride): void {
   AUDIT.taken = clone(override.taken);
   AUDIT.pools = clone(override.pools);
+  const uploadedKinds = new Set(override.sources.map((s) => s.report.kind));
   const catalogSources = BASE_META.sources.filter((s) => s.kind === "catalog");
-  const uploadedKinds = new Set(override.sources.map((s) => s.kind));
   // Keep showing the bundled report for the kind the user did not upload.
-  const remainingBundled = BASE_META.sources.filter(
-    (s) => s.kind === "apas" && !uploadedKinds.has(s.program.includes("Minor") ? "minor" : "major"),
-  );
+  const remainingBundled = BASE_META.sources.filter((s) => {
+    const kind = bundledKindOf(s);
+    return kind !== null && !uploadedKinds.has(kind);
+  });
   AUDIT.meta = {
     ...clone(BASE_META),
     generatedAt: override.loadedAt,
@@ -118,7 +181,7 @@ export function applyAuditOverride(override: AuditOverride): void {
       ...override.sources.map((s) => ({
         file: s.name,
         kind: "apas",
-        program: s.kind === "major" ? "Computer Engineering BSCpE" : "Arts in Media Minor",
+        program: PROGRAM_NAMES[s.report.kind],
       })),
       ...remainingBundled,
       ...catalogSources,
@@ -133,23 +196,57 @@ export function restoreBundledAudit(): void {
   AUDIT.meta = clone(BASE_META);
 }
 
-function isAuditOverride(value: unknown): value is AuditOverride {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as Record<string, unknown>;
-  if (v.version !== 1) return false;
-  if (!Array.isArray(v.taken) || typeof v.pools !== "object" || v.pools === null) return false;
-  if (!Array.isArray(v.sources)) return false;
-  for (const row of v.taken) {
-    if (typeof row !== "object" || row === null) return false;
-    const r = row as Record<string, unknown>;
-    if (typeof r.code !== "string" || typeof r.term !== "string") return false;
+// ---------------------------------------------------------------------------
+// Persisted override validation (localStorage can hold stale or damaged data)
+// ---------------------------------------------------------------------------
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validTakenCourse(value: unknown): value is TakenCourse {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.code === "string" &&
+    value.code.trim().length > 0 &&
+    typeof value.term === "string" &&
+    typeof value.credits === "number" &&
+    Number.isFinite(value.credits) &&
+    value.credits >= 0 &&
+    typeof value.grade === "string" &&
+    typeof value.inProgress === "boolean" &&
+    typeof value.title === "string"
+  );
+}
+
+function validReport(value: unknown): value is ParsedReport {
+  if (!isRecord(value)) return false;
+  if (value.kind !== "major" && value.kind !== "minor") return false;
+  if (typeof value.program !== "string") return false;
+  if (!Array.isArray(value.taken) || !value.taken.every(validTakenCourse)) return false;
+  if (!Array.isArray(value.warnings) || !value.warnings.every((w) => typeof w === "string")) return false;
+  if (!isRecord(value.pools)) return false;
+  const required = value.kind === "major" ? REQUIRED_MAJOR_POOLS : REQUIRED_MINOR_POOLS;
+  for (const key of required) {
+    const list = value.pools[key];
+    if (!Array.isArray(list) || !list.every((code) => typeof code === "string" && code.length > 0)) return false;
   }
-  for (const list of Object.values(v.pools as Record<string, unknown>)) {
-    if (!Array.isArray(list) || list.some((c) => typeof c !== "string")) return false;
+  return true;
+}
+
+function parseStoredOverride(value: unknown): AuditOverride | null {
+  if (!isRecord(value) || value.version !== STORAGE_VERSION) return null;
+  if (typeof value.loadedAt !== "string" || Number.isNaN(Date.parse(value.loadedAt))) return null;
+  if (!Array.isArray(value.sources) || value.sources.length === 0 || value.sources.length > 2) return null;
+  const sources: AuditSource[] = [];
+  const seenKinds = new Set<ReportKind>();
+  for (const entry of value.sources) {
+    if (!isRecord(entry) || typeof entry.name !== "string" || entry.name.trim().length === 0) return null;
+    if (!validReport(entry.report)) return null;
+    if (seenKinds.has(entry.report.kind)) return null;
+    seenKinds.add(entry.report.kind);
+    sources.push({ name: entry.name, report: entry.report });
   }
-  const hasMajor = REQUIRED_MAJOR_POOLS.every((key) => Array.isArray((v.pools as Record<string, unknown>)[key]));
-  const hasMinor = REQUIRED_MINOR_POOLS.every((key) => Array.isArray((v.pools as Record<string, unknown>)[key]));
-  return hasMajor && hasMinor;
+  return buildFromSources(sources, value.loadedAt);
 }
 
 export function readStoredAudit(): AuditOverride | null {
@@ -157,8 +254,16 @@ export function readStoredAudit(): AuditOverride | null {
     if (typeof localStorage === "undefined") return null;
     const raw = localStorage.getItem(AUDIT_STORAGE_KEY);
     if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    return isAuditOverride(parsed) ? parsed : null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      clearStoredAudit();
+      return null;
+    }
+    const override = parseStoredOverride(parsed);
+    if (!override) clearStoredAudit();
+    return override;
   } catch {
     return null;
   }
@@ -167,7 +272,9 @@ export function readStoredAudit(): AuditOverride | null {
 export function saveStoredAudit(override: AuditOverride): void {
   try {
     if (typeof localStorage === "undefined") return;
-    localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(override));
+    // Store only the source reports; derived taken/pools are rebuilt on load.
+    const stored = { version: override.version, loadedAt: override.loadedAt, sources: override.sources };
+    localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(stored));
   } catch {
     // Storage may be full or blocked; the override still works for this session.
   }
@@ -184,8 +291,14 @@ export function clearStoredAudit(): void {
 
 /** Read a saved upload from localStorage and apply it. Returns it, if any. */
 export function restoreStoredAudit(): AuditOverride | null {
-  const stored = readStoredAudit();
-  if (stored) applyAuditOverride(stored);
-  return stored;
+  try {
+    const stored = readStoredAudit();
+    if (!stored) return null;
+    applyAuditOverride(stored);
+    return stored;
+  } catch {
+    clearStoredAudit();
+    restoreBundledAudit();
+    return null;
+  }
 }
-

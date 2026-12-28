@@ -37,8 +37,8 @@ The default 105 credits match 15 credits in each term from Fall 2027 to Fall 203
 - **Requirement outer box, course number, title, grade.** Every card sits in a section-colored frame whose chip names the requirement it fills. The card shows course number, title, credits, and the grade for taken courses. Extra rules a course also satisfies appear as small "also" chips.
 - **Locked taken courses.** Completed cards are green-tinted with a lock icon; in-progress cards are amber-tinted. They stay in their real term.
 - **Dark / light mode toggle** in the header (top of the page). The choice is saved in `localStorage` and applied before first paint.
-- **APAS reports in the browser.** Click **APAS PDFs / paste text** in Plan inputs. Drop in or choose one or more APAS **Audit Results** PDFs, or paste APAS report text, then apply. `pdf.js` reads the text locally in the page and a deterministic parser rebuilds the taken courses and requirement pools. You can load the Computer Engineering report, the Arts in Media Minor report, or both; the other report stays on the bundled data. **Restore bundled APAS data** brings the shipped data back.
-- **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term and summer rules are all computed in `src/lib/*.ts` with no AI calls. PDF upload and paste are parsed in the browser; no server or network request is made.
+- **APAS reports in the browser.** Click **APAS PDFs / paste text** in Plan inputs. Drop in or choose one or more APAS **Audit Results** PDFs, or paste APAS report text, then apply. `pdf.js` reads the text locally in the page and a deterministic parser rebuilds the taken courses and requirement pools. You can load the Computer Engineering report, the Arts in Media Minor report, or both; a report that is already applied is preloaded in the dialog and is kept when you upload the other kind. **Restore bundled APAS data** brings the shipped data back.
+- **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term and summer rules are all computed in `src/lib/*.ts` with no AI calls. PDF upload and paste are parsed in the browser; files are never uploaded (only the app's own `pdf.js` assets load from its static host).
 - **Save and load.** Download `gradflow-plan.json`, import it back, or copy a compact **seed code** (`GF1.` + base64url JSON). The seed dialog also accepts pasted JSON. The working plan autosaves to `localStorage`.
 
 Plan inputs (top of the page):
@@ -79,7 +79,7 @@ bun run dev        # http://127.0.0.1:5173
 | `bun run dev` | Start the Vite dev server on 127.0.0.1 |
 | `bun run build` | Type-check (`tsc --noEmit`) and build `dist/` |
 | `bun run preview` | Serve the production build locally |
-| `bun test` | Run the parser, storage, logic and serialization tests (48 tests) |
+| `bun test` | Run the parser, storage, logic and serialization tests (56 tests) |
 | `bun run typecheck` | Type-check only |
 | `bun run data` | Rebuild `src/data/audit.json` from APAS reports |
 
@@ -115,8 +115,8 @@ No environment variables, accounts, backend or API keys are needed. Everything r
 2. Do one or both of these:
    - **Upload PDFs:** drop APAS Audit Results PDFs on the drop area, or click **Choose PDF files** and select one or both reports.
    - **Paste text:** open the Audit Results PDF or page, select all text (Ctrl+A, Ctrl+C), paste it into the text box and click **Parse pasted text**. One report or both together work.
-3. Review the parsed report cards: program name, number of taken courses and course lists, and any warnings. A newer report of the same kind replaces the earlier one in the dialog.
-4. Click **Apply APAS data** (or **Apply and replace data**). The taken cards, choice-box pools, requirements and checks update immediately. **Restore bundled APAS data** clears the upload and returns to the shipped data.
+3. Review the parsed report cards: program name, number of taken courses and course lists, and any warnings. Reports already applied are preloaded, so uploading a newer major keeps an applied minor (and the reverse); a newer report of the same kind replaces the earlier one in the dialog. Remove a card to drop that report.
+4. Click **Apply APAS data** (or **Apply and replace data**). The taken cards, choice-box pools, requirements and checks update immediately. Planned copies of courses that are now marked taken are removed from the plan automatically (their box becomes hidden). A report with 0 taken courses shows a warning and needs a confirmation checkbox before it can be applied. **Restore bundled APAS data** clears the upload and returns to the shipped data.
 
 What the browser parser reads, with no AI:
 
@@ -124,7 +124,7 @@ What the browser parser reads, with no AI:
 - Course rows from **Degree-Applicable Program Credits** (major) and the minor **Core** table: term, course, credits, grade, `AF` / `IP` / `FT` in-progress flags and titles. `W` attempts are dropped when a retake exists. Transfer grades such as `T3` and `T5` are kept.
 - Report kind is detected from the pool headings; the Computer Engineering report needs all 22 expected lists and the minor report needs all 4. Missing lists or unrelated text show a clear error instead of applying partial data.
 
-Merge rules: both reports present replace both bundled reports; if only one report is loaded, the other kind stays from the bundled data. Uploaded reports replace taken courses and course pools. Course titles, credits and offering terms always come from the bundled catalog (`src/data/audit.json`); your plan layout is not changed.
+Merge rules: both reports present replace both bundled reports; if only one kind is loaded in the dialog, the other kind stays from the bundled data. An other-kind report that was already applied (for example an uploaded minor while you load a newer major) is preloaded in the dialog and therefore kept unless you remove its card. Uploaded reports replace taken courses and course pools; planned duplicates of newly taken courses are removed automatically. Course titles, credits and offering terms always come from the bundled catalog (`src/data/audit.json`); your other plan choices are not changed.
 
 Privacy: text extraction uses the bundled `pdfjs-dist` worker in the browser. Files are not uploaded anywhere, and no APAS content is sent to a server. Uploaded data is saved only in this browser's `localStorage` (`gradflow-audit-v1`) so a refresh keeps it; **Restore bundled APAS data** removes that key. Real APAS files contain student PII and must not be committed to the repo.
 
@@ -178,8 +178,9 @@ Notes:
 | `src/lib/board.ts` | Builds the semester columns shown on the board |
 | `src/lib/serialize.ts` | Seed encode/decode, plan file export/import, storage JSON |
 | `src/lib/apasParser.ts` | Deterministic parser for APAS Audit Results text from PDFs or paste (pools, taken rows, report checks) |
-| `src/lib/pdfExtract.ts` | Browser PDF text extraction with `pdfjs-dist` and line reconstruction; loaded lazily on first PDF upload |
-| `src/lib/auditStore.ts` | Bundled data snapshot, merge rules for uploaded reports, apply/restore, `localStorage` persistence |
+| `src/lib/pdfExtract.ts` | Browser PDF text extraction with `pdfjs-dist`; loaded lazily on first PDF upload |
+| `src/lib/pdfLines.ts` | Rebuilds readable text rows from pdf.js text items (baselines, left-to-right order, gaps) |
+| `src/lib/auditStore.ts` | Bundled data snapshot, per-report validation and merge rules, apply/restore, `localStorage` persistence |
 
 Double-duty courses are handled globally: a course placed once can satisfy several requirements at the same time. The small "also" chips on the outer boxes are derived from the coverage result, so they change with the chosen course (for example PHIL 3242 covers Humanities, but PHIL 3222 does not). Senior Design is special-cased: EE 4951 hides the EE 4899 + EE 4999 slots, and clearing it restores them.
 
@@ -204,7 +205,7 @@ graduation-flowchart/
 │   │                           # ChoiceSlot, CoursePicker, PrereqArrows, SeedDialog,
 │   │                           # ApasImportDialog, icons
 │   ├── data/audit.json         # Generated data set (do not edit by hand)
-│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore)
+│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore, pdfLines)
 └── .github/workflows/ci.yml    # bun install, bun test, bun run build
 ```
 
@@ -212,7 +213,7 @@ graduation-flowchart/
 
 ## Tests
 
-`bun test` runs 48 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts` and `src/lib/auditStore.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, single-report merge rules, apply/restore and `localStorage` persistence, and re-evaluation after an uploaded report changes taken courses.
+`bun test` runs 56 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts`, `src/lib/auditStore.test.ts` and `src/lib/pdfLines.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store/PDF-line suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, same-kind replacement that keeps an uploaded report of the other kind, single-report merge rules, apply/restore, plan reconciliation for newly taken courses, malformed stored overrides, `localStorage` persistence, re-evaluation after an uploaded report changes taken courses, and PDF text-item row reconstruction.
 
 ---
 

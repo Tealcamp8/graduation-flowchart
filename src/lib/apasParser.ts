@@ -93,7 +93,6 @@ export const TITLE_KEYS: Record<string, string> = {
 const TITLE_ALIASES: Record<string, string> = {
   "oral communication": "ORALCOMM",
   "writing & information literacy": "WRIT",
-  "writing and information literacy": "WRIT",
   "theorizing race, power & justice": "RACEJUST",
   "theorizing race, power and justice": "RACEJUST",
   "cultural diversity in the u.s.": "CULTDIV",

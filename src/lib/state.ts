@@ -37,6 +37,7 @@ export type PlanAction =
   | { type: "addExtra"; code: string; term: string }
   | { type: "moveExtra"; id: string; term: string }
   | { type: "removeExtra"; id: string }
+  | { type: "removeTakenFromPlan"; codes: string[] }
   | { type: "resetPlan" }
   | { type: "loadState"; state: PlanState };
 
@@ -156,6 +157,23 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
 
     case "removeExtra":
       return { ...state, extras: state.extras.filter((e) => e.id !== action.id) };
+
+    case "removeTakenFromPlan": {
+      // After loading a newer audit, drop planned copies of courses that are
+      // now taken/in progress: the taken card is locked and covers them.
+      const codes = new Set(action.codes);
+      let changed = false;
+      const slots: Record<string, SlotState> = { ...state.slots };
+      for (const [id, slot] of Object.entries(slots)) {
+        if (slot.course && codes.has(slot.course)) {
+          slots[id] = { course: null, term: slot.term, hidden: true };
+          changed = true;
+        }
+      }
+      const extras = state.extras.filter((e) => !codes.has(e.code));
+      if (extras.length !== state.extras.length) changed = true;
+      return changed ? { ...state, slots, extras } : state;
+    }
 
     case "resetPlan":
       return { ...state, slots: defaultSlotState(), extras: [] };

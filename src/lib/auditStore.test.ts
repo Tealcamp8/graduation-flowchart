@@ -9,12 +9,13 @@ import {
   restoreBundledAudit,
   restoreStoredAudit,
   saveStoredAudit,
+  upsertParsedSources,
 } from "./auditStore";
 import type { ParsedSource } from "./auditStore";
 import { REQUIRED_MAJOR_POOLS, REQUIRED_MINOR_POOLS } from "./apasParser";
 import type { ParsedReport, ReportKind } from "./apasParser";
 import { AUDIT, TAKEN_LABELS } from "./curriculum";
-import { createDefaultState } from "./state";
+import { createDefaultState, planReducer } from "./state";
 import type { TakenCourse } from "./types";
 import { evaluatePlan } from "./validate";
 
@@ -47,6 +48,11 @@ function makeReport(kind: ReportKind, prefix: string, taken: TakenCourse[]): Par
 
 function source(id: string, name: string, report: ParsedReport): ParsedSource {
   return { id, name, report };
+}
+
+function basePools(kind: ReportKind): Record<string, string[]> {
+  const keys = kind === "major" ? REQUIRED_MAJOR_POOLS : REQUIRED_MINOR_POOLS;
+  return Object.fromEntries(keys.map((key) => [key, [...ORIGINAL.pools[key]]]));
 }
 
 function installFakeStorage(): () => void {
@@ -96,10 +102,10 @@ describe("buildAuditOverride", () => {
       source("2", "minor.pdf", minor),
     ]);
 
-    expect(override.version).toBe(1);
-    expect(override.sources).toEqual([
-      { name: "major.pdf", kind: "major" },
-      { name: "minor.pdf", kind: "minor" },
+    expect(override.version).toBe(2);
+    expect(override.sources.map((s) => ({ name: s.name, kind: s.report.kind, program: s.report.program }))).toEqual([
+      { name: "major.pdf", kind: "major", program: "Computer Engineering BSCpE" },
+      { name: "minor.pdf", kind: "minor", program: "Arts in Media Minor" },
     ]);
     expect(override.taken.map((t) => t.code)).toEqual(["MATH 1296", "ART 3300", "CS 2500"]);
     expect(override.pools["ORALCOMM:0"]).toEqual(["MAJOR 1000"]);
@@ -116,7 +122,7 @@ describe("buildAuditOverride", () => {
     expect(override.pools["NCOREARTM:0"]).toEqual(ORIGINAL.pools["NCOREARTM:0"]);
     expect(override.taken.map((t) => t.code).sort()).toEqual(["ART 1013", "ART 2016", "ART 2030", "CS 2500"]);
     expect(override.taken.some((t) => t.code === "MATH 3280")).toBe(false);
-    expect(override.sources).toEqual([{ name: "major.pdf", kind: "major" }]);
+    expect(override.sources.map((s) => s.name)).toEqual(["major.pdf"]);
   });
 
   test("minor-only upload keeps the bundled major pools and major taken courses", () => {
@@ -130,6 +136,40 @@ describe("buildAuditOverride", () => {
     expect(override.taken.some((t) => t.code === "ART 1013")).toBe(false);
     const majorBundledCount = ORIGINAL.taken.filter((t) => TAKEN_LABELS[t.code]?.[0]?.section !== "minor").length;
     expect(override.taken).toHaveLength(majorBundledCount + 1);
+  });
+});
+
+describe("upsertParsedSources", () => {
+  test("replaces only the same kind, so uploading a new major keeps an uploaded minor", () => {
+    const firstMajor = makeReport("major", "OLD", [row("CS 2500", "F 25", "A")]);
+    const secondMajor = makeReport("major", "NEW", [row("CS 2501", "SP27", "A", { inProgress: true })]);
+    const minor = makeReport("minor", "MINOR", [row("ART 3300", "SP26", "B+")]);
+    const applied = buildAuditOverride([
+      source("1", "ce-old.pdf", firstMajor),
+      source("2", "art.pdf", minor),
+    ]);
+
+    // Opening the dialog preloads the applied reports, then a new major arrives.
+    const prefilled: ParsedSource[] = applied.sources.map((s) => ({
+      id: `applied-${s.report.kind}`,
+      name: s.name,
+      report: s.report,
+    }));
+    const updated = upsertParsedSources(prefilled, [secondMajor], "ce-new.pdf");
+    expect(updated.map((s) => `${s.report.kind}:${s.name}`)).toEqual(["major:ce-new.pdf", "minor:art.pdf"]);
+
+    const next = buildAuditOverride(updated);
+    expect(next.sources.map((s) => s.name)).toEqual(["ce-new.pdf", "art.pdf"]);
+    expect(next.taken.map((t) => t.code)).toEqual(["ART 3300", "CS 2501"]);
+    expect(next.taken.some((t) => t.code === "CS 2500")).toBe(false);
+  });
+
+  test("a combined paste upserts both kinds and collapses duplicates", () => {
+    const major = makeReport("major", "MAJOR", [row("CS 2500", "F 25", "A")]);
+    const minor = makeReport("minor", "MINOR", [row("ART 3300", "SP26", "B+")]);
+    const first = upsertParsedSources([], [minor], "first.txt");
+    const second = upsertParsedSources(first, [major, minor], "combined.txt");
+    expect(second.map((s) => `${s.report.kind}:${s.name}`)).toEqual(["major:combined.txt", "minor:combined.txt"]);
   });
 });
 
@@ -158,21 +198,19 @@ describe("applyAuditOverride / restoreBundledAudit", () => {
       (t) => TAKEN_LABELS[t.code]?.[0]?.section !== "minor" && t.code !== "MATH 3280",
     );
     const minorTaken = ORIGINAL.taken.filter((t) => TAKEN_LABELS[t.code]?.[0]?.section === "minor");
-    const majorPools = Object.fromEntries(REQUIRED_MAJOR_POOLS.map((k) => [k, [...ORIGINAL.pools[k]]]));
-    const minorPools = Object.fromEntries(REQUIRED_MINOR_POOLS.map((k) => [k, [...ORIGINAL.pools[k]]]));
     const override = buildAuditOverride([
       source("m", "ce.pdf", {
         kind: "major",
         program: "Computer Engineering BSCpE",
         taken: majorTaken,
-        pools: majorPools,
+        pools: basePools("major"),
         warnings: [],
       }),
       source("n", "art.pdf", {
         kind: "minor",
         program: "Arts in Media Minor",
         taken: minorTaken,
-        pools: minorPools,
+        pools: basePools("minor"),
         warnings: [],
       }),
     ]);
@@ -183,6 +221,46 @@ describe("applyAuditOverride / restoreBundledAudit", () => {
     expect(evaluation.feasible).toBe(false);
     expect(evaluation.issues.length).toBeGreaterThan(0);
     expect(evaluation.issues.some((i) => /MATH 3280/.test(i.message))).toBe(true);
+  });
+
+  test("a newer audit reconciles planned copies of newly taken courses", () => {
+    const baseState = createDefaultState();
+    const slotId = Object.keys(baseState.slots).find((id) => baseState.slots[id].course === "EE 2006");
+    expect(slotId).toBeDefined();
+    const withExtra = planReducer(baseState, { type: "addExtra", code: "EE 2006", term: "SP2029" });
+    expect(withExtra.extras).toHaveLength(1);
+
+    const majorTaken = ORIGINAL.taken
+      .filter((t) => TAKEN_LABELS[t.code]?.[0]?.section !== "minor")
+      .concat([row("EE 2006", "SP27", "A", { inProgress: true, title: "Electrical Circuit Analysis" })]);
+    const minorTaken = ORIGINAL.taken.filter((t) => TAKEN_LABELS[t.code]?.[0]?.section === "minor");
+    const override = buildAuditOverride([
+      source("m", "ce.pdf", {
+        kind: "major",
+        program: "Computer Engineering BSCpE",
+        taken: majorTaken,
+        pools: basePools("major"),
+        warnings: [],
+      }),
+      source("n", "art.pdf", {
+        kind: "minor",
+        program: "Arts in Media Minor",
+        taken: minorTaken,
+        pools: basePools("minor"),
+        warnings: [],
+      }),
+    ]);
+    applyAuditOverride(override);
+
+    const reconciled = planReducer(withExtra, {
+      type: "removeTakenFromPlan",
+      codes: override.taken.map((t) => t.code),
+    });
+    expect(reconciled.slots[slotId!]).toMatchObject({ course: null, hidden: true });
+    expect(reconciled.extras).toHaveLength(0);
+    const evaluation = evaluatePlan(reconciled);
+    expect(evaluation.issues.some((i) => i.kind === "duplicate")).toBe(false);
+    expect(evaluation.feasible).toBe(true);
   });
 });
 
@@ -195,7 +273,10 @@ describe("localStorage persistence", () => {
 
       expect(readStoredAudit()).toBeNull();
       saveStoredAudit(override);
-      expect(localStorage.getItem(AUDIT_STORAGE_KEY)).toContain("major.pdf");
+      const storedRaw = localStorage.getItem(AUDIT_STORAGE_KEY);
+      expect(storedRaw).toContain("major.pdf");
+      expect(JSON.parse(storedRaw!).version).toBe(2);
+      expect(JSON.parse(storedRaw!).taken).toBeUndefined();
       expect(readStoredAudit()).toEqual(override);
 
       restoreBundledAudit();
@@ -205,11 +286,47 @@ describe("localStorage persistence", () => {
 
       localStorage.setItem(AUDIT_STORAGE_KEY, "{not json");
       expect(readStoredAudit()).toBeNull();
-      localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify({ version: 1, sources: [], taken: [], pools: {} }));
-      expect(readStoredAudit()).toBeNull();
+      expect(localStorage.getItem(AUDIT_STORAGE_KEY)).toBeNull();
 
       clearStoredAudit();
       expect(readStoredAudit()).toBeNull();
+    } finally {
+      uninstall();
+    }
+  });
+
+  test("malformed or incomplete stored overrides fail safely and are cleared", () => {
+    const uninstall = installFakeStorage();
+    try {
+      const major = makeReport("major", "MAJOR", [row("CS 2500", "SP27", "A", { inProgress: true })]);
+      const override = buildAuditOverride([source("1", "major.pdf", major)]);
+      saveStoredAudit(override);
+      const base = JSON.parse(localStorage.getItem(AUDIT_STORAGE_KEY)!);
+      const badPools = { ...base.sources[0].report.pools };
+      delete badPools["ORALCOMM:0"];
+      const badTaken = [{ code: "CS 2500", term: "SP27", credits: 4, inProgress: false, title: "x" }];
+
+      const badPayloads = [
+        { version: 1, loadedAt: base.loadedAt, sources: base.sources },
+        { ...base, sources: [null] },
+        { ...base, sources: [base.sources[0], base.sources[0]] },
+        { ...base, sources: [] },
+        { ...base, loadedAt: "not-a-date" },
+        { ...base, sources: [{ ...base.sources[0], report: { ...base.sources[0].report, taken: badTaken } }] },
+        { ...base, sources: [{ ...base.sources[0], report: { ...base.sources[0].report, pools: badPools } }] },
+        { ...base, sources: [{ ...base.sources[0], report: { ...base.sources[0].report, warnings: [1] } }] },
+      ];
+      for (const payload of badPayloads) {
+        localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(payload));
+        expect(readStoredAudit()).toBeNull();
+        expect(localStorage.getItem(AUDIT_STORAGE_KEY)).toBeNull();
+      }
+
+      // A corrupted override must never break startup: bundled data is kept.
+      localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify({ ...base, sources: [null] }));
+      expect(() => restoreStoredAudit()).not.toThrow();
+      expect(restoreStoredAudit()).toBeNull();
+      expect(AUDIT.taken).toEqual(ORIGINAL.taken);
     } finally {
       uninstall();
     }

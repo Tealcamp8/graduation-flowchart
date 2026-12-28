@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { parseApasText } from "../lib/apasParser";
-import type { ParsedReport } from "../lib/apasParser";
-import { buildAuditOverride } from "../lib/auditStore";
+import { buildAuditOverride, upsertParsedSources } from "../lib/auditStore";
 import type { AuditOverride, ParsedSource } from "../lib/auditStore";
 import { CloseIcon, UploadIcon } from "./icons";
 
@@ -13,37 +12,75 @@ interface ApasImportDialogProps {
   onClose: () => void;
 }
 
-function upsertSources(sources: ParsedSource[], incoming: ParsedReport[], name: string): ParsedSource[] {
-  const next = [...sources];
-  for (const report of incoming) {
-    const filtered = next.filter((s) => s.report.kind !== report.kind);
-    filtered.push({ id: `${report.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, report });
-    next.length = 0;
-    next.push(...filtered);
-  }
-  return next;
-}
-
 export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose }: ApasImportDialogProps) {
-  const [sources, setSources] = useState<ParsedSource[]>([]);
+  // Start from the reports already applied so uploading one kind keeps the other.
+  const [sources, setSources] = useState<ParsedSource[]>(() =>
+    override
+      ? override.sources.map((s) => ({ id: `applied-${s.report.kind}`, name: s.name, report: s.report }))
+      : [],
+  );
   const [pasteText, setPasteText] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [confirmZeroTaken, setConfirmZeroTaken] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    dialog?.focus();
+
+    const focusables = (): HTMLElement[] => {
+      if (!dialog) return [];
+      return Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), textarea:not(:disabled), input:not([type="file"]):not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
     };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== "Tab" || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (active === dialog || !dialog.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+      }
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
     window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
+    const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
+      document.body.style.overflow = prevOverflow;
+      previous?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -71,7 +108,7 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
           nextErrors.push(`${file.name}: ${outcome.error}`);
           continue;
         }
-        next = upsertSources(next, outcome.reports, file.name);
+        next = upsertParsedSources(next, outcome.reports, file.name);
       } catch (err) {
         const detail = err instanceof Error ? err.message : "unknown error";
         nextErrors.push(`${file.name}: could not read this PDF (${detail}).`);
@@ -80,6 +117,7 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
       }
     }
     setSources(next);
+    setConfirmZeroTaken(false);
     setErrors(nextErrors);
   };
 
@@ -105,26 +143,34 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
       setErrors([outcome.error]);
       return;
     }
-    setSources((prev) => upsertSources(prev, outcome.reports, "Pasted APAS text"));
+    setSources((prev) => upsertParsedSources(prev, outcome.reports, "Pasted APAS text"));
+    setConfirmZeroTaken(false);
     setPasteText("");
   };
 
   const removeSource = (id: string) => {
     setSources((prev) => prev.filter((s) => s.id !== id));
+    setConfirmZeroTaken(false);
   };
 
+  const zeroTakenKinds = sources.filter((s) => s.report.taken.length === 0).map((s) => s.report.kind);
+  const needsZeroConfirm = zeroTakenKinds.length > 0;
+  const canApply = sources.length > 0 && !busy && (!needsZeroConfirm || confirmZeroTaken);
+
   const apply = () => {
-    if (sources.length === 0) return;
+    if (!canApply) return;
     onApply(buildAuditOverride(sources));
   };
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose} role="presentation">
       <div
+        ref={dialogRef}
         className="modal apas-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="apas-title"
+        tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <header className="picker-head">
@@ -157,7 +203,10 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                 e.preventDefault();
                 setDragOver(true);
               }}
-              onDragLeave={() => setDragOver(false)}
+              onDragLeave={(e) => {
+                const next = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+                if (!e.currentTarget.contains(next)) setDragOver(false);
+              }}
               onDrop={onDrop}
             >
               <UploadIcon size={22} />
@@ -254,9 +303,23 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
                   ))}
                 </ul>
               )}
+              {needsZeroConfirm && (
+                <label className="apas-confirm">
+                  <input
+                    type="checkbox"
+                    checked={confirmZeroTaken}
+                    onChange={(e) => setConfirmZeroTaken(e.target.checked)}
+                  />
+                  <span>
+                    I understand applying will leave 0 taken courses for the {zeroTakenKinds.join(" and ")} report
+                    {zeroTakenKinds.length === 1 ? "" : "s"}.
+                  </span>
+                </label>
+              )}
               <p className="seed-hint">
-                Applying replaces taken courses and course lists with the parsed reports. Course titles, credits and
-                offering terms come from the bundled UMD catalog. Your plan layout stays as it is.
+                Applying replaces taken courses and course lists for the report kinds shown above; the other kind stays
+                as it is now. Planned copies of courses that are now taken are removed automatically. Course titles,
+                credits and offering terms come from the bundled UMD catalog.
               </p>
             </section>
           )}
@@ -274,7 +337,7 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
             <button type="button" className="btn btn-ghost" onClick={onClose}>
               Cancel
             </button>
-            <button type="button" className="btn btn-primary" onClick={apply} disabled={sources.length === 0 || Boolean(busy)}>
+            <button type="button" className="btn btn-primary" onClick={apply} disabled={!canApply}>
               {override ? "Apply and replace data" : "Apply APAS data"}
             </button>
           </div>

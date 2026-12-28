@@ -9,6 +9,7 @@ import { SummaryPanel } from "./components/SummaryPanel";
 import {
   applyAuditOverride,
   clearStoredAudit,
+  getAuditSourceSummary,
   restoreBundledAudit,
   restoreStoredAudit,
   saveStoredAudit,
@@ -159,14 +160,32 @@ export default function App() {
     showToast("Plan loaded from seed code");
   };
 
+  const auditSourceSummary = getAuditSourceSummary(audit.override);
+  const footerDate = new Date(audit.override ? audit.override.loadedAt : AUDIT.meta.generatedAt).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+
   const handleApplyAudit = (override: AuditOverride) => {
+    const takenCodes = new Set(override.taken.map((t) => t.code));
+    let removed = 0;
+    for (const slot of Object.values(state.slots)) {
+      if (slot.course && takenCodes.has(slot.course)) removed += 1;
+    }
+    for (const extra of state.extras) {
+      if (takenCodes.has(extra.code)) removed += 1;
+    }
     saveStoredAudit(override);
     applyAuditOverride(override);
+    if (removed > 0) dispatch({ type: "removeTakenFromPlan", codes: [...takenCodes] });
     setAudit((prev) => ({ override, version: prev.version + 1 }));
     setApasOpen(false);
     setFocusUid(null);
     showToast(
-      `Applied APAS data from ${override.sources.length} report${override.sources.length === 1 ? "" : "s"} · ${override.taken.length} taken courses`,
+      `Applied APAS data from ${override.sources.length} report${override.sources.length === 1 ? "" : "s"} · ${override.taken.length} taken courses${
+        removed > 0 ? ` · removed ${removed} planned duplicate${removed === 1 ? "" : "s"}` : ""
+      }`,
     );
   };
 
@@ -220,21 +239,12 @@ export default function App() {
           </span>
           <span className="footer-meta">
             {audit.override
-              ? (() => {
-                  const uploaded = audit.override.sources.map((s) => s.name);
-                  const keptBundled = AUDIT.meta.sources
-                    .filter((s) => s.kind === "apas" && !uploaded.includes(s.file))
-                    .map((s) => s.file);
-                  const loaded = new Date(audit.override.loadedAt).toLocaleDateString("en-US", {
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                  });
-                  return `APAS data loaded ${loaded} from ${uploaded.join(", ")}${
-                    keptBundled.length > 0 ? ` (bundled ${keptBundled.join(", ")} kept)` : ""
-                  }; course titles, credits and prerequisites from the bundled UMD catalog export.`;
-                })()
-              : `Data generated ${new Date(AUDIT.meta.generatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} from ${AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.`}
+              ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")}${
+                  auditSourceSummary.keptBundled.length > 0
+                    ? ` (bundled ${auditSourceSummary.keptBundled.join(", ")} kept)`
+                    : ""
+                }; course titles, credits and prerequisites from the bundled UMD catalog export.`
+              : `Data generated ${footerDate} from ${AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.`}
           </span>
         </footer>
       </main>
