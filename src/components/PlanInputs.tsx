@@ -1,5 +1,6 @@
 import { AUDIT } from "../lib/curriculum";
 import { termLabel } from "../lib/terms";
+import { UploadIcon } from "./icons";
 import type { PlanInputs as Inputs, PlanState } from "../lib/types";
 import type { PlanAction } from "../lib/state";
 import { expectedFinalChoices } from "../lib/state";
@@ -7,10 +8,11 @@ import { expectedFinalChoices } from "../lib/state";
 interface PlanInputsProps {
   state: PlanState;
   dispatch: (action: PlanAction) => void;
+  onOpenApas: () => void;
   onReset: () => void;
 }
 
-export function PlanInputsPanel({ state, dispatch, onReset }: PlanInputsProps) {
+export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset }: PlanInputsProps) {
   const { inputs } = state;
   const choices = expectedFinalChoices(state);
 
@@ -112,9 +114,19 @@ export function PlanInputsPanel({ state, dispatch, onReset }: PlanInputsProps) {
           Built from {AUDIT.meta.sources.length} sources:{" "}
           {AUDIT.meta.sources.map((s) => s.file.replace(/\.(html|pdf|csv)$/i, "")).join(" · ")}
         </div>
-        <button type="button" className="btn btn-small btn-ghost" onClick={onReset} title="Restore the recommended 7-semester plan (inputs are kept)">
-          Reset to sample plan
-        </button>
+        <div className="inputs-actions">
+          <button
+            type="button"
+            className="btn btn-small btn-primary"
+            onClick={onOpenApas}
+            title="Upload APAS PDFs or paste APAS report text"
+          >
+            <UploadIcon size={13} /> APAS PDFs / paste text
+          </button>
+          <button type="button" className="btn btn-small btn-ghost" onClick={onReset} title="Restore the recommended 7-semester plan (inputs are kept)">
+            Reset to sample plan
+          </button>
+        </div>
       </div>
     </section>
   );

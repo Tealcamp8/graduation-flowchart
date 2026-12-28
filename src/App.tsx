@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { ApasImportDialog } from "./components/ApasImportDialog";
 import { Board } from "./components/Board";
 import { CoursePicker } from "./components/CoursePicker";
 import { Header } from "./components/Header";
 import { PlanInputsPanel } from "./components/PlanInputs";
 import { SeedDialog } from "./components/SeedDialog";
 import { SummaryPanel } from "./components/SummaryPanel";
+import {
+  applyAuditOverride,
+  clearStoredAudit,
+  restoreBundledAudit,
+  restoreStoredAudit,
+  saveStoredAudit,
+} from "./lib/auditStore";
+import type { AuditOverride } from "./lib/auditStore";
 import { AUDIT, SLOT_BY_ID, creditsOf } from "./lib/curriculum";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
 import { createDefaultState, planReducer } from "./lib/state";
@@ -52,11 +61,16 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [seedOpen, setSeedOpen] = useState(false);
+  const [apasOpen, setApasOpen] = useState(false);
+  const [audit, setAudit] = useState<{ override: AuditOverride | null; version: number }>(() => ({
+    override: restoreStoredAudit(),
+    version: 0,
+  }));
   const [focusUid, setFocusUid] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimer = useRef<number | null>(null);
 
-  const evaluation = useMemo(() => evaluatePlan(state), [state]);
+  const evaluation = useMemo(() => evaluatePlan(state), [state, audit.version]);
 
   // Persist the working plan so a refresh does not lose it.
   useEffect(() => {
@@ -145,6 +159,26 @@ export default function App() {
     showToast("Plan loaded from seed code");
   };
 
+  const handleApplyAudit = (override: AuditOverride) => {
+    saveStoredAudit(override);
+    applyAuditOverride(override);
+    setAudit((prev) => ({ override, version: prev.version + 1 }));
+    setApasOpen(false);
+    setFocusUid(null);
+    showToast(
+      `Applied APAS data from ${override.sources.length} report${override.sources.length === 1 ? "" : "s"} · ${override.taken.length} taken courses`,
+    );
+  };
+
+  const handleRestoreBundled = () => {
+    clearStoredAudit();
+    restoreBundledAudit();
+    setAudit((prev) => ({ override: null, version: prev.version + 1 }));
+    setApasOpen(false);
+    setFocusUid(null);
+    showToast("Restored bundled APAS data");
+  };
+
   return (
     <div className="app">
       <Header
@@ -160,6 +194,7 @@ export default function App() {
           <PlanInputsPanel
             state={state}
             dispatch={dispatch}
+            onOpenApas={() => setApasOpen(true)}
             onReset={() => {
               dispatch({ type: "resetPlan" });
               setFocusUid(null);
@@ -184,9 +219,22 @@ export default function App() {
             prerequisite/offering rules and credit arithmetic. No AI model is called.
           </span>
           <span className="footer-meta">
-            Data generated{" "}
-            {new Date(AUDIT.meta.generatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{" "}
-            from {AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.
+            {audit.override
+              ? (() => {
+                  const uploaded = audit.override.sources.map((s) => s.name);
+                  const keptBundled = AUDIT.meta.sources
+                    .filter((s) => s.kind === "apas" && !uploaded.includes(s.file))
+                    .map((s) => s.file);
+                  const loaded = new Date(audit.override.loadedAt).toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  });
+                  return `APAS data loaded ${loaded} from ${uploaded.join(", ")}${
+                    keptBundled.length > 0 ? ` (bundled ${keptBundled.join(", ")} kept)` : ""
+                  }; course titles, credits and prerequisites from the bundled UMD catalog export.`;
+                })()
+              : `Data generated ${new Date(AUDIT.meta.generatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} from ${AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.`}
           </span>
         </footer>
       </main>
@@ -207,6 +255,15 @@ export default function App() {
           onLoad={handleLoadSeed}
           onSaveFile={handleSave}
           onClose={() => setSeedOpen(false)}
+        />
+      )}
+
+      {apasOpen && (
+        <ApasImportDialog
+          override={audit.override}
+          onApply={handleApplyAudit}
+          onRestoreBundled={handleRestoreBundled}
+          onClose={() => setApasOpen(false)}
         />
       )}
 

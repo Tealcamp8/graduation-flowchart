@@ -37,14 +37,15 @@ The default 105 credits match 15 credits in each term from Fall 2027 to Fall 203
 - **Requirement outer box, course number, title, grade.** Every card sits in a section-colored frame whose chip names the requirement it fills. The card shows course number, title, credits, and the grade for taken courses. Extra rules a course also satisfies appear as small "also" chips.
 - **Locked taken courses.** Completed cards are green-tinted with a lock icon; in-progress cards are amber-tinted. They stay in their real term.
 - **Dark / light mode toggle** in the header (top of the page). The choice is saved in `localStorage` and applied before first paint.
-- **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term and summer rules are all computed in `src/lib/*.ts` with no network calls.
+- **APAS reports in the browser.** Click **APAS PDFs / paste text** in Plan inputs. Drop in or choose one or more APAS **Audit Results** PDFs, or paste APAS report text, then apply. `pdf.js` reads the text locally in the page and a deterministic parser rebuilds the taken courses and requirement pools. You can load the Computer Engineering report, the Arts in Media Minor report, or both; the other report stays on the bundled data. **Restore bundled APAS data** brings the shipped data back.
+- **Logic only.** Requirement pools, double-duty coverage, prerequisites, offering terms, credit caps, target term and summer rules are all computed in `src/lib/*.ts` with no AI calls. PDF upload and paste are parsed in the browser; no server or network request is made.
 - **Save and load.** Download `gradflow-plan.json`, import it back, or copy a compact **seed code** (`GF1.` + base64url JSON). The seed dialog also accepts pasted JSON. The working plan autosaves to `localStorage`.
 
 Plan inputs (top of the page):
 
 | Input | Effect |
 | --- | --- |
-| APAS reports | Parsed offline by `scripts/build-data.py` (HTML export or PDF) into `src/data/audit.json` |
+| APAS reports | **APAS PDFs / paste text** button: upload Audit Results PDFs or paste report text in the browser; the bundled `src/data/audit.json` is built offline by `scripts/build-data.py` |
 | Expected final semester | Terms after it are flagged (cards get an "After target" chip) |
 | Max credits per semester | Future terms over the limit get a credit issue |
 | Summer classes | Adds Summer 2028+ columns between Spring and Fall |
@@ -78,7 +79,7 @@ bun run dev        # http://127.0.0.1:5173
 | `bun run dev` | Start the Vite dev server on 127.0.0.1 |
 | `bun run build` | Type-check (`tsc --noEmit`) and build `dist/` |
 | `bun run preview` | Serve the production build locally |
-| `bun test` | Run the logic and serialization tests (35 tests) |
+| `bun test` | Run the parser, storage, logic and serialization tests (48 tests) |
 | `bun run typecheck` | Type-check only |
 | `bun run data` | Rebuild `src/data/audit.json` from APAS reports |
 
@@ -104,7 +105,30 @@ No environment variables, accounts, backend or API keys are needed. Everything r
 
 `Import` and the seed dialog accept either form. Loading a plan replaces the current one. Invalid text shows an error and leaves the plan unchanged. `Reset to sample plan` restores the recommended 7-semester plan (inputs are kept).
 
-`localStorage` keys: `gradflow-plan-v1` (plan) and `gradflow-theme` (`light` / `dark`).
+`localStorage` keys: `gradflow-plan-v1` (plan), `gradflow-theme` (`light` / `dark`) and `gradflow-audit-v1` (APAS data loaded from a PDF or pasted text; absent when the bundled data is in use). Plan files and seed codes contain only the plan, not uploaded APAS data.
+
+---
+
+## APAS reports in the browser (PDF upload or copy-paste)
+
+1. Click **APAS PDFs / paste text** in the Plan inputs card.
+2. Do one or both of these:
+   - **Upload PDFs:** drop APAS Audit Results PDFs on the drop area, or click **Choose PDF files** and select one or both reports.
+   - **Paste text:** open the Audit Results PDF or page, select all text (Ctrl+A, Ctrl+C), paste it into the text box and click **Parse pasted text**. One report or both together work.
+3. Review the parsed report cards: program name, number of taken courses and course lists, and any warnings. A newer report of the same kind replaces the earlier one in the dialog.
+4. Click **Apply APAS data** (or **Apply and replace data**). The taken cards, choice-box pools, requirements and checks update immediately. **Restore bundled APAS data** clears the upload and returns to the shipped data.
+
+What the browser parser reads, with no AI:
+
+- Requirement headings and `Select from:` course pools from the Audit Results printout (including wrapped lines and repeated category blocks).
+- Course rows from **Degree-Applicable Program Credits** (major) and the minor **Core** table: term, course, credits, grade, `AF` / `IP` / `FT` in-progress flags and titles. `W` attempts are dropped when a retake exists. Transfer grades such as `T3` and `T5` are kept.
+- Report kind is detected from the pool headings; the Computer Engineering report needs all 22 expected lists and the minor report needs all 4. Missing lists or unrelated text show a clear error instead of applying partial data.
+
+Merge rules: both reports present replace both bundled reports; if only one report is loaded, the other kind stays from the bundled data. Uploaded reports replace taken courses and course pools. Course titles, credits and offering terms always come from the bundled catalog (`src/data/audit.json`); your plan layout is not changed.
+
+Privacy: text extraction uses the bundled `pdfjs-dist` worker in the browser. Files are not uploaded anywhere, and no APAS content is sent to a server. Uploaded data is saved only in this browser's `localStorage` (`gradflow-audit-v1`) so a refresh keeps it; **Restore bundled APAS data** removes that key. Real APAS files contain student PII and must not be committed to the repo.
+
+Limits: the parser recognizes this UMD Computer Engineering BSCpE and Arts in Media Minor Audit Results layout. Scanned/image-only PDFs have no text layer and are rejected with a hint to paste text instead. Courses that are new in a later catalog year appear in their pool but have no title/credits/offering metadata in the bundled catalog, so the app marks them with warnings.
 
 ---
 
@@ -125,7 +149,7 @@ python3 scripts/build-data.py \
 How it works, with no AI:
 
 1. **HTML input:** `scripts/build-data.py` reads each `<div class="requirement" rname="…">` block: status, "Select from" pools and course tables.
-2. **PDF input:** `scripts/apas_pdf.py` runs `pdftotext -layout` and parses text blocks: `Requirement: <title>`, `Select from:` lists, and course rows (`Term Course Credit Grade Status Title`). Requirement titles map to the same keys as the HTML `rname` values. `pdftotext` comes from poppler-utils (`apt install poppler-utils`, `brew install poppler`).
+2. **PDF input:** `scripts/apas_pdf.py` runs `pdftotext -layout` and parses text blocks: `Requirement: <title>`, `Select from:` lists, and course rows (`Term Course Credit Grade Status Title`). Requirement titles map to the same keys as the HTML `rname` values. `pdftotext` comes from poppler-utils (`apt install poppler-utils`, `brew install poppler`). This offline parser expects the `Requirement:`-prefixed layout used by the parity-check PDFs; real APAS Audit Results PDFs (plain headings without `Requirement:`) are read by the in-browser importer instead.
 3. Pools are normalized to `DEPT 1234` codes. Taken courses come from the degree-applicable credits table (major) and the minor Core table.
 4. `MANUAL_CATALOG` in `build-data.py` fills a few courses missing from the truncated catalog export (WRIT 1120/3130, STAT 3611, PHIL 3222/3242/3325, PHYS 2013–2016, CD 4222, POL 1011).
 5. A sanity check stops with a clear error if the expected pools or course tables are missing, so a wrong or unreadable file does not silently produce an incomplete `audit.json`.
@@ -136,7 +160,7 @@ How it works, with no AI:
 Notes:
 
 - Raw APAS files contain personal student data. They are **not** committed here and are listed in `.gitignore`. Put your own reports anywhere and pass their paths.
-- APAS import is a build-time step, not an in-browser upload. The app ships with the parsed data set above. To use new APAS PDFs, rerun the script and rebuild.
+- The bundled data set is built offline by `scripts/build-data.py`. The app can also load APAS reports at runtime in the browser (**APAS PDFs / paste text**) without rebuilding; that path parses real Audit Results PDFs and pasted text and stores the override only in this browser. The offline pipeline still needs to be rerun to change the shipped `src/data/audit.json` and catalog.
 - The catalog CSV is truncated at subject MBA, so 133 of the 411 pool courses have no catalog title/credits/offering. The picker still lists them and marks unknown metadata; the sample plan does not need them.
 
 ---
@@ -153,6 +177,9 @@ Notes:
 | `src/lib/state.ts` | Reducer: inputs, fill/clear/hide slot, move slot, add/move/remove extra, load, reset |
 | `src/lib/board.ts` | Builds the semester columns shown on the board |
 | `src/lib/serialize.ts` | Seed encode/decode, plan file export/import, storage JSON |
+| `src/lib/apasParser.ts` | Deterministic parser for APAS Audit Results text from PDFs or paste (pools, taken rows, report checks) |
+| `src/lib/pdfExtract.ts` | Browser PDF text extraction with `pdfjs-dist` and line reconstruction; loaded lazily on first PDF upload |
+| `src/lib/auditStore.ts` | Bundled data snapshot, merge rules for uploaded reports, apply/restore, `localStorage` persistence |
 
 Double-duty courses are handled globally: a course placed once can satisfy several requirements at the same time. The small "also" chips on the outer boxes are derived from the coverage result, so they change with the chosen course (for example PHIL 3242 covers Humanities, but PHIL 3222 does not). Senior Design is special-cased: EE 4951 hides the EE 4899 + EE 4999 slots, and clearing it restores them.
 
@@ -174,9 +201,10 @@ graduation-flowchart/
 │   ├── App.tsx / main.tsx
 │   ├── styles.css              # Theme tokens, layout, cards, edges, modals
 │   ├── components/             # Header, PlanInputs, SummaryPanel, Board, BoardCard,
-│   │                           # ChoiceSlot, CoursePicker, PrereqArrows, SeedDialog, icons
+│   │                           # ChoiceSlot, CoursePicker, PrereqArrows, SeedDialog,
+│   │                           # ApasImportDialog, icons
 │   ├── data/audit.json         # Generated data set (do not edit by hand)
-│   └── lib/                    # Logic modules and tests (logic.test.ts, serialize.test.ts)
+│   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore)
 └── .github/workflows/ci.yml    # bun install, bun test, bun run build
 ```
 
@@ -184,13 +212,14 @@ graduation-flowchart/
 
 ## Tests
 
-`bun test` runs 35 tests in `src/lib/logic.test.ts` and `src/lib/serialize.test.ts`. They cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility.
+`bun test` runs 48 tests in `src/lib/logic.test.ts`, `src/lib/serialize.test.ts`, `src/lib/apasParser.test.ts` and `src/lib/auditStore.test.ts`. The logic and serialization suites cover requirement coverage, double-duty courses and their derived "also" chips, the default plan (105 credits, 7 terms, 34 edges), clearing slots and open-box feasibility, prerequisite violations, Odd/Even Year offering rules, credit limits, target term overshoot, summer rules, duplicates, seed round-trips, invalid input and plan-file compatibility. The APAS parser/store suites cover realistic synthetic major and minor reports, wrapped and inline pools, course-row flags and `W` retakes, combined pastes, incomplete/unrelated text errors, single-report merge rules, apply/restore and `localStorage` persistence, and re-evaluation after an uploaded report changes taken courses.
 
 ---
 
 ## Limitations and good practice
 
-- The rules in `curriculum.ts` and `prereqs.ts` describe this UMD Computer Engineering + Arts in Media Minor + Liberal Education plan. Other programs need new requirement definitions and slots.
+- The rules in `curriculum.ts` and `prereqs.ts` describe this UMD Computer Engineering + Arts in Media Minor + Liberal Education plan. Other programs need new requirement definitions and slots, and the browser APAS parser only recognizes these two reports' requirement headings.
+- Uploaded APAS reports replace taken courses and course pools, but course titles, credits and offering terms stay on the bundled catalog. New courses from a later catalog year show unknown-metadata warnings; scanned PDFs need pasted text.
 - Prerequisite and concurrency rules are curated from the APAS/catalog information. Confirm edge cases (transfer credit, "or" options, consent courses) with an advisor.
 - Always click `Save .json` or copy a seed code before changing plans; browser storage is per browser and can be cleared.
 - The app does not write to APAS or register you for classes.

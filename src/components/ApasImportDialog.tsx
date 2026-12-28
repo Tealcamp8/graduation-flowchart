@@ -1,0 +1,285 @@
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent, DragEvent } from "react";
+import { parseApasText } from "../lib/apasParser";
+import type { ParsedReport } from "../lib/apasParser";
+import { buildAuditOverride } from "../lib/auditStore";
+import type { AuditOverride, ParsedSource } from "../lib/auditStore";
+import { CloseIcon, UploadIcon } from "./icons";
+
+interface ApasImportDialogProps {
+  override: AuditOverride | null;
+  onApply: (override: AuditOverride) => void;
+  onRestoreBundled: () => void;
+  onClose: () => void;
+}
+
+function upsertSources(sources: ParsedSource[], incoming: ParsedReport[], name: string): ParsedSource[] {
+  const next = [...sources];
+  for (const report of incoming) {
+    const filtered = next.filter((s) => s.report.kind !== report.kind);
+    filtered.push({ id: `${report.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, report });
+    next.length = 0;
+    next.push(...filtered);
+  }
+  return next;
+}
+
+export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose }: ApasImportDialogProps) {
+  const [sources, setSources] = useState<ParsedSource[]>([]);
+  const [pasteText, setPasteText] = useState("");
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [onClose]);
+
+  const addFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setErrors([]);
+    let next = [...sources];
+    const nextErrors: string[] = [];
+    for (const file of files) {
+      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+      if (!isPdf) {
+        nextErrors.push(`${file.name}: only PDF files are supported.`);
+        continue;
+      }
+      if (file.size > 25 * 1024 * 1024) {
+        nextErrors.push(`${file.name}: this file is larger than 25 MB.`);
+        continue;
+      }
+      setBusy(`Reading ${file.name}…`);
+      try {
+        // Load pdf.js only when a PDF is actually imported, keeping the initial page light.
+        const { extractTextFromPdf } = await import("../lib/pdfExtract");
+        const { text } = await extractTextFromPdf(await file.arrayBuffer());
+        const outcome = parseApasText(text);
+        if (!outcome.ok) {
+          nextErrors.push(`${file.name}: ${outcome.error}`);
+          continue;
+        }
+        next = upsertSources(next, outcome.reports, file.name);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : "unknown error";
+        nextErrors.push(`${file.name}: could not read this PDF (${detail}).`);
+      } finally {
+        setBusy(null);
+      }
+    }
+    setSources(next);
+    setErrors(nextErrors);
+  };
+
+  const onFileInput = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files;
+    if (files && files.length > 0) void addFiles(files);
+    event.target.value = "";
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragOver(false);
+    if (busy) return;
+    if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      void addFiles(event.dataTransfer.files);
+    }
+  };
+
+  const parsePasted = () => {
+    setErrors([]);
+    const outcome = parseApasText(pasteText);
+    if (!outcome.ok) {
+      setErrors([outcome.error]);
+      return;
+    }
+    setSources((prev) => upsertSources(prev, outcome.reports, "Pasted APAS text"));
+    setPasteText("");
+  };
+
+  const removeSource = (id: string) => {
+    setSources((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  const apply = () => {
+    if (sources.length === 0) return;
+    onApply(buildAuditOverride(sources));
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose} role="presentation">
+      <div
+        className="modal apas-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="apas-title"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <header className="picker-head">
+          <div className="picker-head-text">
+            <span className="picker-kicker">
+              <UploadIcon size={13} /> APAS reports
+            </span>
+            <h2 id="apas-title">Load APAS reports in your browser</h2>
+            <p className="picker-desc">
+              Upload the <strong>Audit Results</strong> PDFs (major and minor), or paste the report text. Reading uses
+              plain rules in this page — no AI and no server. Files stay in your browser.
+            </p>
+            <p className="apas-current">
+              {override
+                ? `Using uploaded reports: ${override.sources.map((s) => s.name).join(" · ")}`
+                : "Currently using the bundled sample APAS data."}
+            </p>
+          </div>
+          <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="Close APAS reports dialog">
+            <CloseIcon size={18} />
+          </button>
+        </header>
+
+        <div className="apas-body">
+          <section className="seed-section apas-section">
+            <h3>1 · Upload APAS PDFs</h3>
+            <div
+              className={`apas-drop ${dragOver ? "is-over" : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={onDrop}
+            >
+              <UploadIcon size={22} />
+              <div className="apas-drop-text">
+                <strong>Drop APAS PDF files here</strong>
+                <span>
+                  You can select both the Computer Engineering BSCpE report and the Arts in Media Minor report at the
+                  same time.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={Boolean(busy)}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Choose PDF files
+              </button>
+              <input
+                ref={fileInputRef}
+                className="apas-file-input"
+                type="file"
+                accept=".pdf,application/pdf"
+                multiple
+                aria-label="Upload APAS PDF files"
+                onChange={onFileInput}
+              />
+            </div>
+            {busy && <p className="apas-busy">{busy}</p>}
+          </section>
+
+          <section className="seed-section apas-section">
+            <h3>2 · Or paste APAS text</h3>
+            <label className="apas-paste-label" htmlFor="apas-paste">
+              Open the Audit Results PDF or page, select all text (Ctrl+A, then Ctrl+C), and paste it here.
+            </label>
+            <textarea
+              id="apas-paste"
+              className="seed-text apas-textarea"
+              rows={4}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="Paste Audit Results text here…"
+              spellCheck={false}
+              aria-label="APAS report text to paste"
+            />
+            <div className="seed-actions">
+              <button type="button" className="btn btn-primary" onClick={parsePasted} disabled={!pasteText.trim() || Boolean(busy)}>
+                Parse pasted text
+              </button>
+              <span className="seed-hint">Paste one report at a time, or both together.</span>
+            </div>
+          </section>
+
+          {(errors.length > 0 || sources.length > 0) && (
+            <section className="seed-section apas-section">
+              <h3>3 · Review and apply</h3>
+              {errors.length > 0 && (
+                <div className="apas-errors" role="alert">
+                  {errors.map((message, idx) => (
+                    <p className="seed-error" key={`${idx}-${message.slice(0, 24)}`}>
+                      {message}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {sources.length > 0 && (
+                <ul className="apas-source-list" aria-label="Parsed APAS reports">
+                  {sources.map(({ id, name, report }) => (
+                    <li key={id} className="apas-source" data-kind={report.kind}>
+                      <span className={`apas-kind apas-kind-${report.kind}`}>{report.kind === "major" ? "Major" : "Minor"}</span>
+                      <div className="apas-source-main">
+                        <strong>{report.program}</strong>
+                        <span>
+                          {name} · {report.taken.length} taken course{report.taken.length === 1 ? "" : "s"} ·{" "}
+                          {Object.keys(report.pools).length} course list{Object.keys(report.pools).length === 1 ? "" : "s"}
+                        </span>
+                        {report.warnings.map((w) => (
+                          <span className="apas-warning" key={w}>
+                            {w}
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => removeSource(id)}
+                        aria-label={`Remove ${report.program} report`}
+                        title="Remove this report"
+                      >
+                        <CloseIcon size={15} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="seed-hint">
+                Applying replaces taken courses and course lists with the parsed reports. Course titles, credits and
+                offering terms come from the bundled UMD catalog. Your plan layout stays as it is.
+              </p>
+            </section>
+          )}
+        </div>
+
+        <footer className="apas-foot">
+          <div className="apas-foot-left">
+            {override && (
+              <button type="button" className="btn btn-ghost" onClick={onRestoreBundled}>
+                Restore bundled APAS data
+              </button>
+            )}
+          </div>
+          <div className="apas-foot-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={apply} disabled={sources.length === 0 || Boolean(busy)}>
+              {override ? "Apply and replace data" : "Apply APAS data"}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}

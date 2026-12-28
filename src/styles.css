@@ -2200,6 +2200,200 @@ code {
   color: var(--danger);
 }
 
+/* APAS import dialog */
+.inputs-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inputs-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.apas-modal {
+  width: min(720px, 100%);
+  overflow-y: auto;
+}
+
+.apas-body {
+  overflow-y: auto;
+}
+
+.apas-current {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.apas-section {
+  padding-top: 11px;
+  padding-bottom: 13px;
+}
+
+.apas-drop {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1.5px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.apas-drop.is-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.apas-drop-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 190px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.apas-drop-text strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.apas-drop > .btn {
+  margin-left: auto;
+}
+
+.apas-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.apas-busy {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.apas-paste-label {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.apas-textarea {
+  min-height: 86px;
+  word-break: normal;
+}
+
+.apas-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border, transparent);
+}
+
+.apas-source-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.apas-source {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+}
+
+.apas-kind {
+  flex-shrink: 0;
+  margin-top: 1px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.apas-kind-major {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.apas-kind-minor {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+.apas-source-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.apas-source-main strong {
+  font-size: 13px;
+}
+
+.apas-source-main > span {
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.apas-source-main > .apas-warning {
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.apas-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 11px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.apas-foot-left,
+.apas-foot-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* ==========================================================================
    Toast & footer
    ========================================================================== */
