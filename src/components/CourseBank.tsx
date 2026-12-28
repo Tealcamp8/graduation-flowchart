@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DragEvent } from "react";
-import { bankSuggestions } from "../lib/bank";
+import { bankSuggestions, requirementLabelsFor } from "../lib/bank";
 import type { AutoPlaceResult, BankSuggestion } from "../lib/bank";
-import { courseInfo, courseRequirementTags, creditsOf } from "../lib/curriculum";
+import { courseInfo, creditsOf } from "../lib/curriculum";
 import { termLabel } from "../lib/terms";
 import type { DragPayload, PickerTarget, PlanState } from "../lib/types";
 import type { PlanEvaluation } from "../lib/validate";
@@ -20,10 +20,11 @@ interface CourseBankProps {
   onRemoveFromBank: (code: string) => void;
   onMoveToBank: (payload: { kind: "slot" | "extra"; id: string }) => void;
   onAutoPlace: (codes: string[]) => void;
+  onSmartFill: (codes: string[]) => void;
   onDismissAutoResult: () => void;
 }
 
-const SUGGESTION_PREVIEW = 18;
+const SUGGESTION_PREVIEW = 14;
 
 function creditsTextFor(code: string): string {
   const info = courseInfo(code);
@@ -42,11 +43,18 @@ export function CourseBank({
   onRemoveFromBank,
   onMoveToBank,
   onAutoPlace,
+  onSmartFill,
   onDismissAutoResult,
 }: CourseBankProps) {
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [bankDragOver, setBankDragOver] = useState(false);
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+
+  // A board card drag should reveal the drop zone if the dock was collapsed.
+  useEffect(() => {
+    if (collapsed && (dragging?.kind === "slot" || dragging?.kind === "extra")) setCollapsed(false);
+  }, [collapsed, dragging]);
 
   const suggestions = useMemo(
     () => bankSuggestions(state, evaluation.placed),
@@ -97,16 +105,19 @@ export function CourseBank({
   const renderBankCard = (code: string) => {
     const info = courseInfo(code);
     const creditsText = creditsTextFor(code);
-    const tags = courseRequirementTags(code);
+    const reqLabels = requirementLabelsFor(state, code);
     const isSelected = !excluded.has(code);
     return (
       <div
         key={code}
         className={`bank-class-card ${isSelected ? "is-selected" : ""}`}
         draggable
+        data-req={reqLabels.join(", ")}
         onDragStart={(e) => onDragStart(e, { kind: "bank", code })}
         onDragEnd={onDragEnd}
-        title={`${code} — ${info.title}\n${creditsText} · ${info.offered}\nDrag into a future term to place it.`}
+        title={`${code} — ${info.title}\n${creditsText} · ${info.offered}\n${
+          reqLabels.length > 0 ? `Requirement: ${reqLabels.join(", ")}` : "Additional course"
+        }\nDrag into a future term to place it.`}
       >
         <label
           className="bank-select"
@@ -133,8 +144,15 @@ export function CourseBank({
           <div className="course-title">{info.title}</div>
           <div className="bank-class-meta">
             <span>{info.offered}</span>
-            {tags.length > 0 && <span className="bank-fill-tag">Fills {tags[0]}</span>}
           </div>
+          <span
+            className={`bank-req-tag ${reqLabels.length === 0 ? "is-extra" : ""}`}
+            title={reqLabels.length > 0 ? `Requirement: ${reqLabels.join(", ")}` : "No open requirement box accepts this course yet"}
+          >
+            {reqLabels.length > 0
+              ? `Requirement: ${reqLabels[0]}${reqLabels.length > 1 ? ` +${reqLabels.length - 1}` : ""}`
+              : "Additional course"}
+          </span>
         </div>
         <button
           type="button"
@@ -157,9 +175,10 @@ export function CourseBank({
         key={s.code}
         className={`bank-suggestion section-${s.section}`}
         draggable
+        data-req={s.slotLabels.join(", ")}
         onDragStart={(e) => onDragStart(e, { kind: "bank", code: s.code })}
         onDragEnd={onDragEnd}
-        title={`${s.code} — ${info.title}\n${creditsText} · ${info.offered}\nDrag into a future term, or press + to add it to the bank.`}
+        title={`${s.code} — ${info.title}\n${creditsText} · ${info.offered}\nRequirement: ${s.slotLabels.join(", ")}\nDrag into a future term, or press + to add it to the bank.`}
       >
         <span className="bank-grip" aria-hidden="true">
           <GripIcon size={13} />
@@ -172,8 +191,11 @@ export function CourseBank({
           <div className="course-title">{info.title}</div>
           <div className="bank-class-meta">
             <span>{info.offered}</span>
-            <span className="bank-fill-tag">{s.slotLabels[0]}</span>
           </div>
+          <span className="bank-req-tag" title={`Requirement: ${s.slotLabels.join(", ")}`}>
+            Requirement: {s.slotLabels[0]}
+            {s.slotLabels.length > 1 ? ` +${s.slotLabels.length - 1}` : ""}
+          </span>
         </div>
         <button
           type="button"
@@ -188,39 +210,78 @@ export function CourseBank({
     );
   };
 
+  const slotFills = autoResult?.placements.filter((p) => p.kind === "slot").length ?? 0;
+  const unfilledCount = autoResult?.unfilledRequirements?.length ?? 0;
+  const hasProblems =
+    Boolean(autoResult?.skipped.length) || unfilledCount > 0;
+
   return (
-    <section className="card bank-panel" aria-labelledby="bank-heading">
+    <section
+      className={`card bank-panel bank-dock ${collapsed ? "is-collapsed" : ""}`}
+      aria-labelledby="bank-heading"
+    >
       <div className="bank-head">
-        <div>
-          <h2 id="bank-heading">Future class bank</h2>
+        <div className="bank-head-text">
+          <h2 id="bank-heading">
+            Future class bank <span className="bank-count">{state.bank.length}</span>
+          </h2>
           <p className="card-sub">
-            Drag a class into a future term to place it, or drag a planned card down here to unschedule it. Check
-            classes and press <strong>Auto-place selected</strong> to schedule them with prerequisites, offering terms,
-            your credit cap, target term and summer setting in mind.
+            Docked at the bottom for easy dragging. Drag classes into terms, drag planned cards here to remove them,
+            or smart-fill open boxes using your credit limit and summer setting.
           </p>
         </div>
         <div className="bank-actions">
-          <button type="button" className="btn btn-ghost" onClick={() => onOpenPicker({ kind: "bank" })}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => onOpenPicker({ kind: "bank" })}
+            aria-label="Add class to the bank"
+            title="Search the catalog and add a class to the bank"
+          >
             <SearchIcon size={15} />
             <span className="btn-label">Add class</span>
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-ghost"
             onClick={() => onAutoPlace(selected)}
             disabled={selected.length === 0}
+            aria-label="Auto-place selected bank classes"
+            title="Place checked bank classes by prerequisites, offerings, credit cap, target and summer setting"
           >
-            <CheckIcon size={15} />
+            <GripIcon size={15} />
             <span className="btn-label">
               Auto-place selected{selected.length > 0 ? ` (${selected.length})` : ""}
             </span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => onSmartFill(selected)}
+            disabled={evaluation.openBoxes === 0}
+            aria-label="Smart fill open requirement boxes"
+            title="Pick and place classes for every open requirement box using your credit limit, target term and summer setting"
+          >
+            <CheckIcon size={15} />
+            <span className="btn-label">
+              Smart fill{evaluation.openBoxes > 0 ? ` (${evaluation.openBoxes})` : ""}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-small btn-ghost bank-collapse-btn"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-expanded={!collapsed}
+            title={collapsed ? "Show the class bank" : "Hide the class bank to see more of the board"}
+          >
+            {collapsed ? "Show" : "Hide"}
           </button>
         </div>
       </div>
 
       {autoResult && (
         <div
-          className={`bank-result ${autoResult.skipped.length > 0 ? "has-skip" : "is-ok"}`}
+          className={`bank-result ${hasProblems ? "has-skip" : "is-ok"}`}
           role="status"
           aria-live="polite"
         >
@@ -228,8 +289,13 @@ export function CourseBank({
             {autoResult.placements.length > 0 ? (
               <>
                 <strong>
-                  Auto-placed {autoResult.placements.length} class
-                  {autoResult.placements.length === 1 ? "" : "es"}.
+                  {autoResult.mode === "smart"
+                    ? `Smart fill placed ${autoResult.placements.length} class${
+                        autoResult.placements.length === 1 ? "" : "es"
+                      }${slotFills > 0 ? ` (${slotFills} requirement box${slotFills === 1 ? "" : "es"})` : ""}.`
+                    : `Auto-placed ${autoResult.placements.length} class${
+                        autoResult.placements.length === 1 ? "" : "es"
+                      }.`}
                 </strong>
                 <span className="bank-result-chips">
                   {autoResult.placements.map((p) => (
@@ -241,13 +307,26 @@ export function CourseBank({
                 </span>
               </>
             ) : (
-              <strong>No selected classes could be placed.</strong>
+              <strong>
+                {autoResult.mode === "smart"
+                  ? "Smart fill could not place any classes."
+                  : "No selected classes could be placed."}
+              </strong>
             )}
             {autoResult.skipped.length > 0 && (
               <ul className="bank-skip-list">
                 {autoResult.skipped.map((s) => (
                   <li key={s.code}>
                     <span className="mini-code">{s.code}</span> {s.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {unfilledCount > 0 && (
+              <ul className="bank-skip-list">
+                {autoResult.unfilledRequirements!.map((gap, index) => (
+                  <li key={`${gap.slotLabel}-${index}`}>
+                    <span className="mini-code">{gap.slotLabel}</span> {gap.reason}
                   </li>
                 ))}
               </ul>
@@ -264,55 +343,55 @@ export function CourseBank({
         </div>
       )}
 
-      <div
-        className={`bank-drop ${bankDragOver ? "is-over" : ""} ${state.bank.length === 0 ? "is-empty" : ""}`}
-        {...bankDropProps}
-      >
-        <div className="bank-drop-head">
-          <span className="bank-section-label">
-            In the bank <span className="bank-count">{state.bank.length}</span>
-          </span>
-          {state.bank.length > 0 && (
-            <label className="bank-select-all">
-              <input type="checkbox" checked={allSelected} onChange={toggleAll} />
-              <span className="check-box" aria-hidden="true" />
-              <span>Select all</span>
-            </label>
-          )}
-        </div>
-        {state.bank.length === 0 ? (
-          <p className="bank-empty">
-            The bank is empty. Drag a planned course here to take it out of a term, or use{" "}
-            <strong>Add class</strong>.
-          </p>
-        ) : (
-          <div className="bank-list">{state.bank.map(renderBankCard)}</div>
-        )}
-        <p className="bank-drop-hint">
-          {canDropFromPlan ? "Drop here to move this class into the bank" : "Drop zone for planned courses"}
-        </p>
-      </div>
-
-      {suggestions.length > 0 && (
-        <div className="bank-suggestions">
+      <div className={`bank-dock-body ${suggestions.length === 0 ? "no-suggestions" : ""}`}>
+        <div
+          className={`bank-drop ${bankDragOver ? "is-over" : ""} ${state.bank.length === 0 ? "is-empty" : ""}`}
+          {...bankDropProps}
+        >
           <div className="bank-drop-head">
             <span className="bank-section-label">
-              Available for open boxes <span className="bank-count">{suggestions.length}</span>
+              In the bank <span className="bank-count">{state.bank.length}</span>
             </span>
-            <span className="bank-suggest-hint">Drag into a term, or press + to add to the bank</span>
+            {state.bank.length > 0 && (
+              <label className="bank-select-all">
+                <input type="checkbox" checked={allSelected} onChange={toggleAll} />
+                <span className="check-box" aria-hidden="true" />
+                <span>Select all</span>
+              </label>
+            )}
           </div>
-          <div className="bank-suggestion-list">{shownSuggestions.map(renderSuggestion)}</div>
-          {suggestions.length > SUGGESTION_PREVIEW && (
-            <button
-              type="button"
-              className="btn btn-small btn-ghost bank-more"
-              onClick={() => setShowAllSuggestions((v) => !v)}
-            >
-              {showAllSuggestions ? "Show fewer" : `Show all ${suggestions.length}`}
-            </button>
+          {state.bank.length === 0 ? (
+            <p className="bank-empty">
+              Empty. Drag a planned course here to bank it, or use <strong>Add class</strong>.
+            </p>
+          ) : (
+            <div className="bank-list">{state.bank.map(renderBankCard)}</div>
           )}
+          <p className="bank-drop-hint">
+            {canDropFromPlan ? "Drop here to move this class into the bank" : "Drop zone for planned courses"}
+          </p>
         </div>
-      )}
+
+        {suggestions.length > 0 && (
+          <div className="bank-suggestions">
+            <div className="bank-drop-head">
+              <span className="bank-section-label">
+                Open requirement choices <span className="bank-count">{suggestions.length}</span>
+              </span>
+              {suggestions.length > SUGGESTION_PREVIEW && (
+                <button
+                  type="button"
+                  className="btn btn-small btn-ghost bank-more"
+                  onClick={() => setShowAllSuggestions((v) => !v)}
+                >
+                  {showAllSuggestions ? "Show fewer" : `Show all ${suggestions.length}`}
+                </button>
+              )}
+            </div>
+            <div className="bank-suggestion-list">{shownSuggestions.map(renderSuggestion)}</div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

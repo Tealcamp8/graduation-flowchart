@@ -3,6 +3,8 @@ import {
   autoPlaceBank,
   bankSuggestions,
   placeBankCourse,
+  requirementLabelsFor,
+  smartFillRequirements,
   unscheduleExtraToBank,
   unscheduleSlotToBank,
 } from "./bank";
@@ -138,6 +140,83 @@ describe("future class bank", () => {
       { code: "ART 1001", term: "SU2028", slotLabel: null, kind: "extra" },
     ]);
     expect(summerResult.skipped).toEqual([]);
+  });
+
+  test("requirement labels follow a course, including double-duty requirements", () => {
+    const cleared = apply({ type: "clearSlot", slotId: "ethics" });
+    const labels = requirementLabelsFor(cleared, "PHIL 3242");
+    expect(labels).toContain(SLOT_BY_ID.ethics.boxLabel);
+    expect(labels).toContain("Humanities");
+    expect(requirementLabelsFor(cleared, "ZZZ 9999")).toEqual([]);
+  });
+
+  test("smart fill places valid classes in open boxes and keeps double-duty coverage", () => {
+    const state = apply(
+      { type: "clearSlot", slotId: "core1-ee2111" },
+      { type: "clearSlot", slotId: "ethics" },
+    );
+    const result = smartFillRequirements(state);
+    expect(result.mode).toBe("smart");
+    expect(result.placements).toEqual([
+      { code: "EE 2111", term: "SP2028", slotLabel: "Engineering Core I", kind: "slot" },
+      { code: "PHIL 3242", term: "F2030", slotLabel: "Ethics", kind: "slot" },
+    ]);
+    expect(result.skipped).toEqual([]);
+    expect(result.unfilledRequirements).toEqual([]);
+    expect(evaluatePlan(result.state).feasible).toBe(true);
+  });
+
+  test("smart fill follows the credit cap and uses summer terms when allowed", () => {
+    const base = apply(
+      { type: "setInputs", patch: { maxCredits: 12 } },
+      { type: "clearSlot", slotId: "writ1120" },
+    );
+    const summerOff = smartFillRequirements(base);
+    expect(summerOff.placements).toEqual([]);
+    expect(summerOff.unfilledRequirements).toEqual([
+      {
+        slotLabel: "Writing & Information Literacy",
+        reason: "No room before Fall 2030 at 12 credits per term.",
+      },
+    ]);
+
+    const summerOn = smartFillRequirements(
+      planReducer(base, { type: "setInputs", patch: { includeSummer: true } }),
+    );
+    expect(summerOn.placements).toEqual([
+      { code: "WRIT 1120", term: "SU2028", slotLabel: "Writing & Information Literacy", kind: "slot" },
+    ]);
+    expect(summerOn.unfilledRequirements).toEqual([]);
+  });
+
+  test("smart fill places selected bank classes first and fills hidden credit gaps with extras", () => {
+    const selected = apply(
+      { type: "setInputs", patch: { maxCredits: 30 } },
+      { type: "clearSlot", slotId: "ethics" },
+      { type: "addToBank", code: "CS 2531" },
+    );
+    const selectedResult = smartFillRequirements(selected, ["CS 2531"]);
+    expect(selectedResult.placements[0]).toEqual({
+      code: "CS 2531",
+      term: "F2027",
+      slotLabel: null,
+      kind: "extra",
+    });
+    expect(selectedResult.placements).toHaveLength(2);
+    expect(selectedResult.skipped).toEqual([]);
+    expect(selectedResult.state.bank).toEqual([]);
+    expect(evaluatePlan(selectedResult.state).feasible).toBe(true);
+
+    const hidden = apply(
+      { type: "clearSlot", slotId: "ethics" },
+      { type: "hideSlot", slotId: "ethics" },
+    );
+    const hiddenResult = smartFillRequirements(hidden);
+    expect(hiddenResult.placements).toEqual([
+      { code: "PHIL 3242", term: "F2030", slotLabel: "Humanities", kind: "extra" },
+    ]);
+    expect(hiddenResult.unfilledRequirements).toEqual([]);
+    expect(evaluatePlan(hiddenResult.state).feasible).toBe(true);
   });
 
   test("suggestions come from open boxes and skip taken, planned and banked courses", () => {

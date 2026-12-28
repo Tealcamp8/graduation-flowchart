@@ -1,12 +1,16 @@
 import {
   AUDIT,
   FIRST_PLAN_TERM,
+  SLOT_BY_ID,
   SLOT_DEFS,
   courseInfo,
+  courseRequirementTags,
   creditsOf,
   slotAllowedCodes,
+  unionPools,
 } from "./curriculum";
-import { buildPlaced } from "./coverage";
+import type { SlotDef } from "./curriculum";
+import { buildPlaced, evaluateRequirements } from "./coverage";
 import type { PlacedIndex } from "./coverage";
 import { PREREQS } from "./prereqs";
 import { planReducer } from "./state";
@@ -36,10 +40,18 @@ export interface AutoPlaceSkip {
   reason: string;
 }
 
+export interface RequirementGap {
+  slotLabel: string;
+  reason: string;
+}
+
 export interface AutoPlaceResult {
   state: PlanState;
   placements: AutoPlacement[];
   skipped: AutoPlaceSkip[];
+  /** "smart" = auto-picked and placed classes for open requirement boxes. */
+  mode?: "selected" | "smart";
+  unfilledRequirements?: RequirementGap[];
 }
 
 export interface BankSuggestion {
@@ -56,8 +68,24 @@ function isTaken(code: string): boolean {
   return AUDIT.taken.some((t) => t.code === code);
 }
 
-/** The first visible, empty requirement box whose pool accepts `code`. */
-export function findOpenSlotForCode(state: PlanState, code: string) {
+/**
+ * The first visible, empty requirement box whose pool accepts `code`.
+ * When `preferredSlotId` is given and that box accepts the course, it wins.
+ */
+export function findOpenSlotForCode(state: PlanState, code: string, preferredSlotId?: string) {
+  if (preferredSlotId) {
+    const preferred = SLOT_BY_ID[preferredSlotId];
+    const st = state.slots[preferredSlotId];
+    if (
+      preferred &&
+      st &&
+      !st.hidden &&
+      st.course === null &&
+      slotAllowedCodes(preferred).includes(code)
+    ) {
+      return preferred;
+    }
+  }
   for (const def of SLOT_DEFS) {
     const st = state.slots[def.id];
     if (!st || st.hidden || st.course !== null) continue;
@@ -66,12 +94,34 @@ export function findOpenSlotForCode(state: PlanState, code: string) {
   return null;
 }
 
+/** Requirement labels to show on a course card and its drag preview. */
+export function requirementLabelsFor(state: PlanState, rawCode: string): string[] {
+  const code = normalizeCode(rawCode);
+  const labels: string[] = [];
+  for (const def of SLOT_DEFS) {
+    const st = state.slots[def.id];
+    if (!st || st.hidden || st.course !== null) continue;
+    if (slotAllowedCodes(def).includes(code) && !labels.includes(def.boxLabel)) {
+      labels.push(def.boxLabel);
+    }
+  }
+  for (const tag of courseRequirementTags(code)) {
+    if (!labels.includes(tag)) labels.push(tag);
+  }
+  return labels;
+}
+
 /**
  * Place a course from the bank (or a suggestion) into a future term.
  * If an open requirement box accepts the course, the box is filled; otherwise
  * the course becomes an additional-course card in that term.
  */
-export function placeBankCourse(state: PlanState, rawCode: string, term: string): PlaceOutcome {
+export function placeBankCourse(
+  state: PlanState,
+  rawCode: string,
+  term: string,
+  preferredSlotId?: string,
+): PlaceOutcome {
   const code = normalizeCode(rawCode);
   if (!code) return { state, placed: false, reason: "No course code was given." };
   if (!isTermId(term) || termIndex(term) < termIndex(FIRST_PLAN_TERM)) {
@@ -82,7 +132,7 @@ export function placeBankCourse(state: PlanState, rawCode: string, term: string)
   const placed = buildPlaced(state);
   if (placed.byCode.has(code)) return { state, placed: false, reason: "Already in the plan." };
 
-  const slot = findOpenSlotForCode(state, code);
+  const slot = findOpenSlotForCode(state, code, preferredSlotId);
   if (slot) {
     let next = planReducer(state, { type: "fillSlot", slotId: slot.id, code });
     next = planReducer(next, { type: "moveSlot", slotId: slot.id, term });
@@ -181,15 +231,23 @@ function creditsByTerm(placed: PlacedIndex): Record<string, number> {
   return out;
 }
 
-function findTermForCourse(state: PlanState, code: string, terms: string[]): string | null {
+function findTermForCourse(
+  state: PlanState,
+  code: string,
+  terms: string[],
+  preferredTerm?: string | null,
+): string | null {
   const placed = buildPlaced(state);
   const credits = creditsByTerm(placed);
   const courseCredit = creditsOf(code);
+  const fits = (term: string) => {
+    if (offeringAllowsTerm(courseInfo(code).offered, term) === false) return false;
+    if (!prereqsSatisfied(placed, code, term)) return false;
+    return (credits[term] ?? 0) + courseCredit <= state.inputs.maxCredits;
+  };
+  if (preferredTerm && terms.includes(preferredTerm) && fits(preferredTerm)) return preferredTerm;
   for (const term of terms) {
-    if (offeringAllowsTerm(courseInfo(code).offered, term) === false) continue;
-    if (!prereqsSatisfied(placed, code, term)) continue;
-    if ((credits[term] ?? 0) + courseCredit > state.inputs.maxCredits) continue;
-    return term;
+    if (fits(term)) return term;
   }
   return null;
 }
@@ -273,4 +331,195 @@ export function autoPlaceBank(state: PlanState, requestedCodes: string[]): AutoP
   }
 
   return { state: next, placements, skipped };
+}
+
+function openSlots(state: PlanState): SlotDef[] {
+  return SLOT_DEFS.filter((def) => {
+    const st = state.slots[def.id];
+    return Boolean(st && !st.hidden && st.course === null);
+  });
+}
+
+function openSlotFailureReason(state: PlanState, def: SlotDef, terms: string[]): string {
+  const placed = buildPlaced(state);
+  const candidates = slotAllowedCodes(def).filter(
+    (code) => !isTaken(code) && !placed.byCode.has(code) && !state.bank.includes(code),
+  );
+  if (candidates.length === 0) return "No unused course from this requirement's list is available.";
+  const firstFeasible = candidates.find(
+    (code) => terms.length > 0 && findTermForCourse(state, code, terms, state.slots[def.id]?.term) !== null,
+  );
+  if (firstFeasible) return `Could not add ${firstFeasible} to an open term.`;
+  return failureReason(state, candidates[0], terms);
+}
+
+/**
+ * Smart placement: first place the selected bank classes, then pick one valid
+ * course for every visible open requirement box. Each pick prefers the box's
+ * own term when it fits, then the earliest valid term. Credit caps, target
+ * term, catalog offerings, prerequisites and the summer setting are respected.
+ */
+export function smartFillRequirements(state: PlanState, selectedCodes: string[] = []): AutoPlaceResult {
+  const base = autoPlaceBank(state, selectedCodes);
+  let next = base.state;
+  const placements = [...base.placements];
+  const skipped = [...base.skipped];
+  const terms = candidateTerms(state);
+
+  for (let guard = 0; guard < SLOT_DEFS.length + 2; guard += 1) {
+    const slots = openSlots(next);
+    if (slots.length === 0) break;
+    const placed = buildPlaced(next);
+    const unmetLabels = new Set(
+      evaluateRequirements(next)
+        .filter((r) => !r.satisfied)
+        .map((r) => r.def.label),
+    );
+    const slotChoices = slots.map((def) => {
+      const options: {
+        code: string;
+        term: string;
+        coverage: number;
+        unmetCoverage: number;
+        known: boolean;
+        credits: number;
+      }[] = [];
+      const seen = new Set<string>();
+      for (const code of slotAllowedCodes(def)) {
+        if (seen.has(code)) continue;
+        seen.add(code);
+        if (isTaken(code) || placed.byCode.has(code) || next.bank.includes(code)) continue;
+        const term = terms.length > 0
+          ? findTermForCourse(next, code, terms, next.slots[def.id]?.term)
+          : null;
+        if (!term) continue;
+        options.push({
+          code,
+          term,
+          coverage: slots.filter((slot) => slotAllowedCodes(slot).includes(code)).length,
+          unmetCoverage: courseRequirementTags(code).filter((label) => unmetLabels.has(label)).length,
+          known: courseInfo(code).known,
+          credits: creditsOf(code),
+        });
+      }
+      return { def, options };
+    });
+    const withOptions = slotChoices.filter((choice) => choice.options.length > 0);
+    if (withOptions.length === 0) break;
+    withOptions.sort(
+      (a, b) =>
+        a.options.length - b.options.length ||
+        SLOT_DEFS.findIndex((def) => def.id === a.def.id) - SLOT_DEFS.findIndex((def) => def.id === b.def.id),
+    );
+    const chosen = withOptions[0];
+    const best = [...chosen.options].sort(
+      (a, b) =>
+        b.unmetCoverage - a.unmetCoverage ||
+        b.coverage - a.coverage ||
+        Number(b.known) - Number(a.known) ||
+        b.credits - a.credits ||
+        termIndex(a.term) - termIndex(b.term) ||
+        a.code.localeCompare(b.code),
+    )[0];
+    const outcome = placeBankCourse(next, best.code, best.term, chosen.def.id);
+    if (!outcome.placed) break;
+    next = outcome.state;
+    placements.push({
+      code: best.code,
+      term: best.term,
+      slotLabel: outcome.slotLabel ?? chosen.def.boxLabel,
+      kind: "slot",
+    });
+  }
+
+  // Fill remaining pool-requirement credit gaps with extra classes when the
+  // open boxes alone did not meet a credit minimum.
+  const blockedLabels = new Set<string>();
+  for (let guard = 0; guard < 14; guard += 1) {
+    const open = openSlots(next);
+    if (open.length > 0) break;
+    const unmet = evaluateRequirements(next).filter(
+      (r) => !r.satisfied && r.def.kind === "pool" && !blockedLabels.has(r.def.label),
+    );
+    if (unmet.length === 0) break;
+    const placed = buildPlaced(next);
+    const unmetLabels = new Set(
+      evaluateRequirements(next)
+        .filter((r) => !r.satisfied)
+        .map((r) => r.def.label),
+    );
+    let placedExtra = false;
+    for (const result of unmet) {
+      const def = result.def;
+      const allowed = new Set([
+        ...(def.poolKeys ? unionPools(def.poolKeys) : []),
+        ...(def.codes ?? []),
+      ]);
+      const candidates = [...allowed].filter(
+        (code) => !isTaken(code) && !placed.byCode.has(code) && !next.bank.includes(code),
+      );
+      const options: {
+        code: string;
+        term: string;
+        unmetCoverage: number;
+        known: boolean;
+        credits: number;
+      }[] = [];
+      for (const code of candidates) {
+        const term = terms.length > 0 ? findTermForCourse(next, code, terms) : null;
+        if (!term) continue;
+        options.push({
+          code,
+          term,
+          unmetCoverage: courseRequirementTags(code).filter((label) => unmetLabels.has(label)).length,
+          known: courseInfo(code).known,
+          credits: creditsOf(code),
+        });
+      }
+      if (options.length === 0) {
+        blockedLabels.add(def.label);
+        continue;
+      }
+      const best = options.sort(
+        (a, b) =>
+          b.unmetCoverage - a.unmetCoverage ||
+          Number(b.known) - Number(a.known) ||
+          b.credits - a.credits ||
+          termIndex(a.term) - termIndex(b.term) ||
+          a.code.localeCompare(b.code),
+      )[0];
+      const outcome = placeBankCourse(next, best.code, best.term);
+      if (!outcome.placed) {
+        blockedLabels.add(def.label);
+        continue;
+      }
+      next = outcome.state;
+      placements.push({
+        code: best.code,
+        term: best.term,
+        slotLabel: def.label,
+        kind: outcome.kind === "slot" ? "slot" : "extra",
+      });
+      placedExtra = true;
+      break;
+    }
+    if (!placedExtra) break;
+  }
+
+  const remainingOpen = openSlots(next);
+  const openReqIds = new Set(remainingOpen.map((def) => def.requirementId));
+  const unfilledRequirements: RequirementGap[] = remainingOpen.map((def) => ({
+    slotLabel: def.boxLabel,
+    reason: openSlotFailureReason(next, def, terms),
+  }));
+  for (const result of evaluateRequirements(next)) {
+    if (result.satisfied || openReqIds.has(result.def.id)) continue;
+    if (unfilledRequirements.some((gap) => gap.slotLabel === result.def.label)) continue;
+    unfilledRequirements.push({
+      slotLabel: result.def.label,
+      reason: "Requirement still open; add or pick another class from its list.",
+    });
+  }
+
+  return { state: next, placements, skipped, mode: "smart", unfilledRequirements };
 }

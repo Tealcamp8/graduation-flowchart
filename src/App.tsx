@@ -24,6 +24,7 @@ import {
   activeSamplePlan,
   activeSamplePlanFinalTerm,
   activeSamplePlanUsesSummer,
+  courseInfo,
   creditsOf,
   curriculumSignature,
   isGenericCurriculum,
@@ -31,6 +32,8 @@ import {
 import {
   autoPlaceBank,
   placeBankCourse,
+  requirementLabelsFor,
+  smartFillRequirements,
   unscheduleExtraToBank,
   unscheduleSlotToBank,
 } from "./lib/bank";
@@ -106,6 +109,11 @@ export default function App() {
     }
   }, [state]);
 
+  // A result banner describes one plan snapshot; any other edit makes it stale.
+  useEffect(() => {
+    if (autoResult && autoResult.state !== state) setAutoResult(null);
+  }, [state, autoResult]);
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
@@ -129,14 +137,59 @@ export default function App() {
 
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
-  const handleDragStart = useCallback((event: DragEvent<HTMLDivElement>, payload: DragPayload) => {
-    setDragPayload(payload);
-    event.dataTransfer.effectAllowed = payload.kind === "bank" ? "copyMove" : "move";
-    event.dataTransfer.setData(
-      "text/plain",
-      payload.kind === "bank" ? `bank:${payload.code}` : `${payload.kind}:${payload.id}`,
-    );
-  }, []);
+  const handleDragStart = useCallback(
+    (event: DragEvent<HTMLDivElement>, payload: DragPayload) => {
+      setDragPayload(payload);
+      event.dataTransfer.effectAllowed = payload.kind === "bank" ? "copyMove" : "move";
+      event.dataTransfer.setData(
+        "text/plain",
+        payload.kind === "bank" ? `bank:${payload.code}` : `${payload.kind}:${payload.id}`,
+      );
+
+      // Make the drag preview carry the course and its requirement, so the
+      // requirement stays visible while dragging into a term.
+      let code = "";
+      let requirementLabel = "";
+      if (payload.kind === "bank") {
+        code = payload.code;
+        const labels = requirementLabelsFor(state, payload.code);
+        requirementLabel = labels.join(", ");
+      } else if (payload.kind === "slot") {
+        const slot = SLOT_BY_ID[payload.id];
+        const st = state.slots[payload.id];
+        if (slot && st?.course) {
+          code = st.course;
+          requirementLabel = slot.boxLabel;
+        }
+      } else {
+        const extra = state.extras.find((e) => e.id === payload.id);
+        if (extra) code = extra.code;
+      }
+      if (code && typeof event.dataTransfer.setDragImage === "function") {
+        try {
+          const info = courseInfo(code);
+          const ghost = document.createElement("div");
+          ghost.className = "drag-ghost";
+          const head = document.createElement("div");
+          head.className = "drag-ghost-head";
+          head.textContent = `${code} · ${info.credits === null ? "cr ?" : `${creditsOf(code)} cr`}`;
+          const title = document.createElement("div");
+          title.className = "drag-ghost-title";
+          title.textContent = info.title;
+          const req = document.createElement("div");
+          req.className = `drag-ghost-req${requirementLabel ? "" : " is-extra"}`;
+          req.textContent = requirementLabel ? `Requirement: ${requirementLabel}` : "Additional course";
+          ghost.append(head, title, req);
+          document.body.appendChild(ghost);
+          window.setTimeout(() => ghost.remove(), 200);
+          event.dataTransfer.setDragImage(ghost, 14, 14);
+        } catch {
+          // A browser without a custom drag image falls back to the card itself.
+        }
+      }
+    },
+    [state],
+  );
 
   const handleDragEnd = useCallback(() => setDragPayload(null), []);
 
@@ -268,6 +321,35 @@ export default function App() {
         showToast(`Auto-placed ${placed} class${placed === 1 ? "" : "es"} · ${skipped} skipped`, "error");
       } else {
         showToast(`Auto-placed ${placed} class${placed === 1 ? "" : "es"}`);
+      }
+    },
+    [state, showToast],
+  );
+
+  const handleSmartFill = useCallback(
+    (codes: string[]) => {
+      const result = smartFillRequirements(state, codes);
+      setAutoResult(result);
+      const placed = result.placements.length;
+      const slotsFilled = result.placements.filter((p) => p.kind === "slot").length;
+      const openLeft = result.unfilledRequirements?.length ?? 0;
+      if (placed > 0) dispatch({ type: "loadState", state: result.state });
+      if (placed === 0) {
+        showToast(
+          openLeft > 0 ? "Smart fill could not place any classes" : "No open requirement boxes to fill",
+          openLeft > 0 ? "error" : "info",
+        );
+      } else if (openLeft > 0) {
+        showToast(
+          `Smart-filled ${slotsFilled} box${slotsFilled === 1 ? "" : "es"} · ${openLeft} still open`,
+          "error",
+        );
+      } else {
+        showToast(
+          `Smart-filled ${slotsFilled} requirement box${slotsFilled === 1 ? "" : "es"} · placed ${placed} class${
+            placed === 1 ? "" : "es"
+          }`,
+        );
       }
     },
     [state, showToast],
@@ -409,6 +491,7 @@ export default function App() {
           onRemoveFromBank={handleRemoveFromBank}
           onMoveToBank={handleMoveToBank}
           onAutoPlace={handleAutoPlaceBank}
+          onSmartFill={handleSmartFill}
           onDismissAutoResult={() => setAutoResult(null)}
         />
 

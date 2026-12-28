@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DragEvent } from "react";
+import { findOpenSlotForCode } from "../lib/bank";
 import { AUDIT, REQUIREMENTS, SECTION_META, columnForTakenTerm, isGenericCurriculum } from "../lib/curriculum";
 import { buildBoardColumns } from "../lib/board";
 import type { BoardColumn } from "../lib/board";
@@ -101,12 +102,17 @@ function SemesterColumn({
     .filter(Boolean)
     .join(" ");
 
+  const draggedBankRequirement =
+    isFuture && dragging?.kind === "bank"
+      ? findOpenSlotForCode(state, dragging.code)?.boxLabel ?? null
+      : null;
+
   const dragProps = isFuture && term
     ? {
         onDragOver: (e: DragEvent<HTMLDivElement>) => {
           if (!dragging) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = "move";
+          e.dataTransfer.dropEffect = dragging.kind === "bank" ? "copy" : "move";
           if (!dragOver) onDragEnterColumn(term);
         },
         onDragLeave: (e: DragEvent<HTMLDivElement>) => {
@@ -235,6 +241,19 @@ function SemesterColumn({
 
       {isFuture && term && (
         <div className="col-foot">
+          {dragging?.kind === "bank" && dragOver && (
+            <p className="col-drop-req">
+              {draggedBankRequirement ? (
+                <>
+                  Fills requirement: <strong>{draggedBankRequirement}</strong>
+                </>
+              ) : (
+                <>
+                  Place as <strong>additional course</strong>
+                </>
+              )}
+            </p>
+          )}
           <button
             type="button"
             className="add-course-btn"
