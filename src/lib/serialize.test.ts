@@ -15,6 +15,7 @@ describe("seed codes and plan files", () => {
       { type: "fillSlot", slotId: "ethics", code: "PHIL 3222" },
       { type: "clearSlot", slotId: "core2-ee3325" },
       { type: "hideSlot", slotId: "core2-ee3325" },
+      { type: "addExtra", code: "ART 1001", term: "SU2027" },
       { type: "addExtra", code: "CS 2531", term: "SU2028" },
       { type: "addExtra", code: "CS 2511", term: "SP2029" },
       { type: "addToBank", code: "EE 2111" },

@@ -9,8 +9,8 @@ export const AUDIT = auditJson as unknown as AuditData;
 
 export const TRANSFER_COLUMN = "TRANSFER";
 
-/** First editable term (Spring 2027 is in progress, so planning starts in Fall 2027). */
-export const FIRST_PLAN_TERM = "F2027";
+/** First editable term (Spring 2027 is in progress, so planning starts in Summer 2027). */
+export const FIRST_PLAN_TERM = "SU2027";
 export const CURRENT_TERM = "SP2027";
 /** History columns shown on the left of the board. */
 export const HISTORY_TERM_COLUMNS = ["F2025", "SP2026", "F2026", "SP2027"];

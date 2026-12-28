@@ -137,7 +137,7 @@ describe("future class bank", () => {
     const summerOn = planReducer(state, { type: "setInputs", patch: { includeSummer: true } });
     const summerResult = autoPlaceBank(summerOn, ["ART 1001"]);
     expect(summerResult.placements).toEqual([
-      { code: "ART 1001", term: "SU2028", slotLabel: null, kind: "extra" },
+      { code: "ART 1001", term: "SU2027", slotLabel: null, kind: "extra" },
     ]);
     expect(summerResult.skipped).toEqual([]);
   });
@@ -184,7 +184,7 @@ describe("future class bank", () => {
       planReducer(base, { type: "setInputs", patch: { includeSummer: true } }),
     );
     expect(summerOn.placements).toEqual([
-      { code: "WRIT 1120", term: "SU2028", slotLabel: "Writing & Information Literacy", kind: "slot" },
+      { code: "WRIT 1120", term: "SU2027", slotLabel: "Writing & Information Literacy", kind: "slot" },
     ]);
     expect(summerOn.unfilledRequirements).toEqual([]);
   });

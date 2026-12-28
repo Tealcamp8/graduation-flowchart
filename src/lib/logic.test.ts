@@ -347,6 +347,34 @@ describe("scheduling validation", () => {
     expect(evaluatePlan(offAgain).errors.some((e) => e.kind === "summer")).toBe(true);
   });
 
+  test("Summer 2027 is an editable column when summer classes are on", () => {
+    const state = apply(createDefaultState(), { type: "setInputs", patch: { includeSummer: true } });
+    const evaluation = evaluatePlan(state);
+    const cols = buildBoardColumns(state, evaluation.placed);
+    const ids = cols.map((c) => c.id);
+    expect(ids).toContain("SU2027");
+    expect(ids.indexOf("SU2027")).toBe(ids.indexOf("SP2027") + 1);
+    expect(ids.indexOf("F2027")).toBe(ids.indexOf("SU2027") + 1);
+    expect(cols.find((c) => c.id === "SU2027")).toMatchObject({
+      title: "Summer 2027",
+      subtitle: "Summer term",
+      kind: "future",
+      editable: true,
+      summer: true,
+    });
+
+    const withClass = planReducer(state, { type: "addExtra", code: "ART 1001", term: "SU2027" });
+    expect(withClass.extras[withClass.extras.length - 1]).toMatchObject({ code: "ART 1001", term: "SU2027" });
+    const after = evaluatePlan(withClass);
+    expect(after.errors).toEqual([]);
+    expect(after.feasible).toBe(true);
+
+    const summerOff = planReducer(createDefaultState(), { type: "addExtra", code: "ART 1001", term: "SU2027" });
+    const offEvaluation = evaluatePlan(summerOff);
+    expect(offEvaluation.errors.some((e) => e.kind === "summer" && e.term === "SU2027")).toBe(true);
+    expect(buildBoardColumns(summerOff, offEvaluation.placed).map((c) => c.id)).toContain("SU2027");
+  });
+
   test("duplicate placement and retakes are flagged", () => {
     const dup = apply(createDefaultState(), { type: "addExtra", code: "EE 4311", term: "SP2029" });
     const ev = evaluatePlan(dup);

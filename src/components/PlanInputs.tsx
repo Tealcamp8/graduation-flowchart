@@ -108,7 +108,7 @@ export function PlanInputsPanel({ state, dispatch, onOpenApas, onReset, onDelete
             </span>
             <span className="switch-text">{inputs.includeSummer ? "Summer terms allowed" : "No summer terms"}</span>
           </label>
-          <span className="field-hint">Adds Summer columns between Spring and Fall.</span>
+          <span className="field-hint">Adds Summer columns starting Summer 2027 between Spring and Fall.</span>
         </div>
       </div>
 
