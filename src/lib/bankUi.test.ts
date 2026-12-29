@@ -15,8 +15,12 @@ beforeEach(() => {
 });
 
 function clearedState(): PlanState {
-  const base = createDefaultState();
-  return planReducer(planReducer(base, { type: "unhideAllSlots" }), { type: "deleteFutureCourses" });
+  let state = createDefaultState();
+  for (const def of SLOT_DEFS) {
+    if (def.optional) continue;
+    state = planReducer(state, { type: "clearSlot", slotId: def.id });
+  }
+  return state;
 }
 
 function editableTerms(state: PlanState, evaluation: ReturnType<typeof evaluatePlan>): string[] {
@@ -69,6 +73,21 @@ describe("requirements bank derivation", () => {
     expect(card.openSlots[0].boxLabel).toBeTruthy();
   });
 
+  test("prioritizes required prerequisites and multi-requirement courses in a card", () => {
+    const expState = planReducer(createDefaultState(), { type: "clearSlot", slotId: "minor-exp-art3214" });
+    const expCard = buildRequirementBank(expState, evaluatePlan(expState)).find(
+      (card) => card.requirementId === "minorExp",
+    );
+    expect(expCard?.options[0]).toMatchObject({ code: "ART 2040", requiredPrereq: true });
+
+    const ethicsState = planReducer(createDefaultState(), { type: "clearSlot", slotId: "ethics" });
+    const ethicsCard = buildRequirementBank(ethicsState, evaluatePlan(ethicsState)).find(
+      (card) => card.requirementId === "ethics",
+    );
+    expect(ethicsCard?.options.slice(0, 2).map((o) => o.code)).toEqual(["CS 3111", "PHIL 3242"]);
+    expect(ethicsCard?.options.slice(0, 2).every((o) => o.requirementCount >= 2)).toBe(true);
+  });
+
   test("respects saved bank exclusions and excludes planned courses", () => {
     const state = clearedState();
     const before = buildRequirementBank(state, evaluatePlan(state));
@@ -91,6 +110,31 @@ describe("requirements bank derivation", () => {
 });
 
 describe("drag term eligibility", () => {
+  test("requirement cards show eligible terms for placing an empty box", () => {
+    const state = planReducer(createDefaultState(), { type: "deleteFutureCourses" });
+    const evaluation = evaluatePlan(state);
+    const terms = editableTerms(state, evaluation);
+    const payload = {
+      kind: "requirement" as const,
+      requirementId: "humanities",
+      requirementLabel: "Humanities",
+    };
+    const infos = computeTermDragInfos(state, evaluation, payload, terms);
+    expect(infos.size).toBe(terms.length);
+    const eligible = [...infos.values()].filter((info) => info.eligible);
+    expect(eligible.length).toBeGreaterThan(0);
+    for (const info of infos.values()) {
+      expect(info.courseCredits).toBe(0);
+      expect(info.creditsAfter).toBe(info.creditsBefore);
+      expect(info.fills).toBe("Humanities");
+    }
+    expect(dragFillsLabels(state, payload)).toEqual(["Humanities"]);
+
+    const summer = computeTermDragInfos(state, evaluation, payload, ["SU2027"]);
+    expect(summer.get("SU2027")?.eligible).toBe(false);
+    expect(summer.get("SU2027")?.reason).toBe("Summer classes are off. Turn on summer classes.");
+  });
+
   test("bank course chips show eligible terms with credit math and requirement fill", () => {
     const state = clearedState();
     const evaluation = evaluatePlan(state);
@@ -151,6 +195,7 @@ describe("drag term eligibility", () => {
     const info = infos.get(found.term)!;
     expect(info.eligible).toBe(false);
     expect(info.reason).toContain("Over credit limit");
+    expect(info.reason).toContain("Raise the limit");
     expect(info.creditsAfter).toBe(info.creditsBefore + info.courseCredits);
     expect(info.creditsAfter).toBeGreaterThan(info.maxCredits);
   });
@@ -164,7 +209,7 @@ describe("drag term eligibility", () => {
     for (const card of cards) {
       for (const option of card.options) {
         const infos = computeTermDragInfos(state, evaluation, { kind: "bank", code: option.code }, terms);
-        if ([...infos.values()].some((info) => info.reason === "Not offered in this term.")) {
+        if ([...infos.values()].some((info) => info.reason === "Not offered in this term. Try another term.")) {
           foundNotOffered = true;
           break;
         }

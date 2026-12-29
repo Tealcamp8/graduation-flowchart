@@ -334,11 +334,13 @@ export function ApasImportDialog({ override, onApply, onRestoreBundled, onClose 
               )}
               <p className="seed-hint">
                 Applying replaces the taken courses and requirement lists with the reports shown above. A generic
-                program report replaces the whole active curriculum; your plan is reset to empty requirement boxes
-                and then smart-filled from the requirements using your credit limit, target term and summer setting.
+                program report replaces the active curriculum and combines with an uploaded minor report when one is
+                shown; your plan is reset to empty requirement boxes (keeping your inputs) and is not auto-filled, so
+                you can choose courses yourself.
                 Sample plans stay separate in the Sample plans view. For the bundled Computer Engineering + Arts minor
-                layout, uploading one kind updates that kind and keeps the other, then smart-fills the remaining
-                requirements. Course titles, credits and offering terms come from the bundled UMD catalog.
+                layout, uploading one kind updates that kind and keeps the other, then resets the plan to empty
+                requirement boxes. Saved seed codes and JSON plan files keep the loaded APAS major/minor data. Course
+                titles, credits and offering terms come from the bundled UMD catalog.
               </p>
             </section>
           )}

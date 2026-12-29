@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decodePlan, encodeSeed, exportPlanFile, toStorageJson } from "./serialize";
+import { decodePlan, EMOJI_SEED_PREFIX, encodeSeed, exportPlanFile, SEED_PREFIX, toStorageJson } from "./serialize";
 import { createDefaultState, planReducer } from "./state";
 import type { PlanAction } from "./state";
 
@@ -22,12 +22,33 @@ describe("seed codes and plan files", () => {
       { type: "addToBank", code: "MATH 3280" },
     );
     const seed = encodeSeed(state);
-    expect(seed.startsWith("GF1.")).toBe(true);
+    expect(seed.startsWith(EMOJI_SEED_PREFIX)).toBe(true);
     expect(seed).not.toContain(" ");
+    const payload = seed.slice(EMOJI_SEED_PREFIX.length);
+    expect(Array.from(payload).every((ch) => ch.codePointAt(0)! > 127)).toBe(true);
     const decoded = decodePlan(seed);
     expect(decoded.ok).toBe(true);
     if (!decoded.ok) return;
     expect(decoded.state).toEqual(state);
+    expect(decoded.audit).toBeNull();
+  });
+
+  test("legacy GF1 base64 seed codes still load", () => {
+    const compact = {
+      a: 1,
+      i: ["SP2031", 16, 1],
+      s: { ethics: ["PHIL 3222", "F2030", 0] },
+      x: [["CS 2531", "SU2028"]],
+      b: ["MATH 3280"],
+    };
+    const legacy = SEED_PREFIX + Buffer.from(JSON.stringify(compact)).toString("base64url");
+    const decoded = decodePlan(legacy);
+    expect(decoded.ok).toBe(true);
+    if (!decoded.ok) return;
+    expect(decoded.state.inputs).toEqual({ expectedFinal: "SP2031", maxCredits: 16, includeSummer: true });
+    expect(decoded.state.slots.ethics.course).toBe("PHIL 3222");
+    expect(decoded.state.extras).toEqual([{ id: "x1", code: "CS 2531", term: "SU2028" }]);
+    expect(decoded.state.bank).toEqual(["MATH 3280"]);
   });
 
   test("seed survives surrounding chat text and whitespace", () => {
@@ -51,7 +72,10 @@ describe("seed codes and plan files", () => {
     expect(file.split("\n").length).toBeGreaterThan(30);
     const decoded = decodePlan(file);
     expect(decoded.ok).toBe(true);
-    if (decoded.ok) expect(decoded.state).toEqual(state);
+    if (decoded.ok) {
+      expect(decoded.state).toEqual(state);
+      expect(decoded.audit).toBeNull();
+    }
   });
 
   test("storage JSON round-trips", () => {
@@ -66,6 +90,10 @@ describe("seed codes and plan files", () => {
     expect(decodePlan("hello world").ok).toBe(false);
     const badSeed = decodePlan("GF1.!!!!");
     expect(badSeed.ok).toBe(false);
+    expect(decodePlan("GF2.").ok).toBe(false);
+    const badEmoji = decodePlan("GF2.!!!!");
+    expect(badEmoji.ok).toBe(false);
+    if (!badEmoji.ok) expect(badEmoji.error).toContain("emoji seed code");
     const wrongVersion = decodePlan("GF1." + btoa('{"a":2}').replace(/=+$/g, ""));
     expect(wrongVersion.ok).toBe(false);
     const foreign = decodePlan('{"hello":"world"}');
@@ -104,6 +132,80 @@ describe("seed codes and plan files", () => {
     expect(st.slots["writ1120"].hidden).toBe(true);
     expect(st.extras).toEqual([{ id: "x1", code: "CS 2531", term: "SP2029" }]);
     expect(st.bank).toEqual(["EE 2111", "MATH 3280"]);
+  });
+
+  test("a damaged embedded APAS payload is rejected with a clear error", () => {
+    const bad = {
+      a: 1,
+      i: ["F2030", 15, 0],
+      s: {},
+      x: [],
+      b: [],
+      u: { version: 2, loadedAt: "not-a-date", sources: [] },
+    };
+    const seed = SEED_PREFIX + Buffer.from(JSON.stringify(bad)).toString("base64url");
+    const decodedSeed = decodePlan(seed);
+    expect(decodedSeed.ok).toBe(false);
+    if (!decodedSeed.ok) expect(decodedSeed.error).toContain("APAS data");
+
+    const decodedFile = decodePlan(
+      JSON.stringify({
+        app: "gradflow",
+        version: 1,
+        inputs: { expectedFinal: "F2030", maxCredits: 15, includeSummer: false },
+        slots: {},
+        extras: [],
+        bank: [],
+        audit: { version: 2, loadedAt: "2026-12-29T00:00:00.000Z", sources: [] },
+      }),
+    );
+    expect(decodedFile.ok).toBe(false);
+    if (!decodedFile.ok) expect(decodedFile.error).toContain("APAS data");
+  });
+
+  test("a saved APAS report with malformed generic requirement fields is rejected", () => {
+    const malformedRequirements = [
+      { kind: "bogus" },
+      { codes: "WRIT 1120" },
+      { excludeSubjects: {} },
+    ];
+    for (const patch of malformedRequirements) {
+      const report = {
+        kind: "major",
+        program: "Biology BA - Life Sciences",
+        taken: [],
+        warnings: [],
+        format: "generic",
+        pools: { "gen:0": ["BIOL 1011"] },
+        requirements: [
+          {
+            id: "gen-1",
+            label: "Biology Core",
+            section: "major",
+            poolKeys: ["gen:0"],
+            count: 1,
+            description: "Needs 1 course.",
+            ...patch,
+          },
+        ],
+      };
+      const compact = {
+        a: 1,
+        i: ["F2030", 15, 0],
+        s: {},
+        x: [],
+        b: [],
+        u: {
+          version: 2,
+          loadedAt: "2026-12-29T00:00:00.000Z",
+          sources: [{ name: "bio.pdf", report }],
+        },
+      };
+      const seed = SEED_PREFIX + Buffer.from(JSON.stringify(compact)).toString("base64url");
+      const decoded = decodePlan(seed);
+      expect(decoded.ok).toBe(false);
+      if (!decoded.ok) expect(decoded.error).toContain("APAS data");
+    }
   });
 
   test("plan files saved before the bank existed load with an empty bank", () => {

@@ -220,7 +220,7 @@ def parse_catalog(path: str) -> dict[str, dict]:
             header_seen = True
             continue
         subject, number, name, campus, desc, cmin, cmax = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]
-        if not re.match(r"^[A-Z]{2,5}$", subject.strip()) or not re.match(r"^[0-9]{3,4}[A-Z]?$", number.strip()):
+        if not re.match(r"^[A-Z]{2,5}$", subject.strip()) or not re.match(r"^[0-9]{2,4}[A-Z]?$", number.strip()):
             continue
         code = f"{subject.strip()} {number.strip()}"
         try:
@@ -238,37 +238,9 @@ def parse_catalog(path: str) -> dict[str, dict]:
     return cat
 
 
-# Courses that live after "MBA" in the course report, so they are missing when
-# only a partial export is available. Values come from the UMD Duluth catalog
-# (catalog.prod.coursedog.com) and the official BSCpE sample plan.
-MANUAL_CATALOG = {
-    "PHIL 3222": {"title": "Medical Ethics", "credits": 4, "offered": "Periodic Fall & Spring",
-                  "desc": "prereq: none listed in supplied data"},
-    "PHIL 3242": {"title": "Values and Technology", "credits": 3, "offered": "Every Fall",
-                  "desc": "Engineering ethics and technology (UMD Applied Ethics list, LE Humanities)."},
-    "PHIL 3325": {"title": "Environmental Ethics", "credits": 4, "offered": "Periodic Fall & Spring",
-                  "desc": "prereq: none listed in supplied data"},
-    "STAT 3611": {"title": "Introduction to Probability and Statistics", "credits": 4,
-                  "offered": "Every Fall, Spring & Summer",
-                  "desc": "prereq: Math 1290 or 1296 (UMD catalog)."},
-    "WRIT 1120": {"title": "Writing and Information Literacy", "credits": 3,
-                  "offered": "Every Fall, Spring & Summer", "desc": "College writing (UMD catalog)."},
-    "WRIT 3130": {"title": "Advanced Writing: Engineering", "credits": 3,
-                  "offered": "Every Fall, Spring & Summer",
-                  "desc": "pre-req: WRIT 1120 (or MNTC/AA) and 60 credits (UMD catalog)."},
-    "PHYS 2013": {"title": "General Physics I", "credits": 3, "offered": "Every Fall & Spring",
-                  "desc": "Calculus-based physics I."},
-    "PHYS 2014": {"title": "General Physics Lab I", "credits": 1, "offered": "Every Fall & Spring",
-                  "desc": "Physics I lab."},
-    "PHYS 2015": {"title": "General Physics II", "credits": 3, "offered": "Every Fall & Spring",
-                  "desc": "Calculus-based physics II."},
-    "PHYS 2016": {"title": "General Physics Lab II", "credits": 1, "offered": "Every Fall & Spring",
-                  "desc": "Physics II lab."},
-    "CD 4222": {"title": "Machine Learning (cross-listed / consent)", "credits": 3, "offered": "Check catalog",
-                "desc": "Listed in the APAS EE elective category 2 pool; not found in the supplied catalog export."},
-    "POL 1011": {"title": "US Government & Politics", "credits": 3, "offered": "Every Fall & Spring",
-                  "desc": "Taken course from the APAS report (P subject is after MBA in the truncated catalog export)."},
-}
+# Courses still missing from the active UMD catalog export are kept in
+# data/manual-catalog.json (archived pool courses, APAS transfer/AP entries,
+# and UMD courses missing from the CSV export such as BIOL 4402).
 
 # Pool keys the web app reads for each report. If a PDF/HTML parse does not
 # produce them, the input layout or program is wrong, so fail with a clear
@@ -328,7 +300,9 @@ def main() -> int:
     catalog = parse_catalog(abspath(args.catalog))
 
     # apply manual catalog entries where the export is missing or thin
-    for code, info in MANUAL_CATALOG.items():
+    with open(abspath("data/manual-catalog.json"), encoding="utf-8") as fh:
+        manual_catalog = json.load(fh)
+    for code, info in manual_catalog.items():
         base = catalog.get(code, {})
         catalog[code] = {
             "code": code,

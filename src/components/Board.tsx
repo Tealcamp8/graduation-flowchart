@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DragEvent } from "react";
 import { AUDIT, REQUIREMENTS, SECTION_META, columnForTakenTerm, isGenericCurriculum } from "../lib/curriculum";
+import { scheduleBuilderPreload } from "../lib/availability";
+import type { ScheduleBuilderPreload } from "../lib/availability";
 import { buildBoardColumns } from "../lib/board";
 import type { BoardColumn } from "../lib/board";
 import { computeTermDragInfos } from "../lib/dragTargets";
@@ -11,7 +13,7 @@ import type { PlanEvaluation } from "../lib/validate";
 import { ChoiceSlot } from "./ChoiceSlot";
 import { LockedCard, PlannedCard } from "./BoardCard";
 import { PrereqArrows } from "./PrereqArrows";
-import { PlusIcon } from "./icons";
+import { PlusIcon, SwapIcon } from "./icons";
 
 interface BoardProps {
   state: PlanState;
@@ -21,12 +23,41 @@ interface BoardProps {
   onOpenPicker: (target: PickerTarget) => void;
   dispatch: (action: PlanAction) => void;
   dragging: DragPayload | null;
-  onDragStart: (event: DragEvent<HTMLDivElement>, payload: DragPayload) => void;
+  onDragStart: (event: DragEvent<HTMLElement>, payload: DragPayload) => void;
   onDragEnd: () => void;
   onDropBankCourse: (code: string, term: string, preferredSlotId?: string, requirementLabel?: string) => void;
+  onDropRequirement: (requirementId: string, term: string, preferredSlotId?: string, requirementLabel?: string) => void;
+  onRearrange: () => void;
 }
 
 const LEGEND_SECTIONS: Section[] = ["lided", "major", "minor", "support"];
+
+function TermScheduleBuilderLink({ columnTitle, preload }: { columnTitle: string; preload: ScheduleBuilderPreload }) {
+  const count = preload.codes.length;
+  const skippedCount = preload.skipped.length;
+  const visible =
+    count === 1 ? "Check course in ScheduleBuilder ↗" : `Check all ${count} in ScheduleBuilder ↗`;
+  const what = count === 1 ? "its course" : `all ${count} courses`;
+  const preferred = count === 1 ? "as a preferred course" : "as preferred courses";
+  const skippedNote =
+    skippedCount > 0
+      ? ` ${skippedCount} course${skippedCount === 1 ? "" : "s"} not listed in ScheduleBuilder ${
+          skippedCount === 1 ? "is" : "are"
+        } skipped.`
+      : "";
+  return (
+    <a
+      className="term-sb-link"
+      href={preload.url}
+      target="_blank"
+      rel="noreferrer"
+      title={`Open ${columnTitle} in ScheduleBuilder and add ${what} ${preferred} in a new plan.${skippedNote}`}
+      aria-label={`${visible} for ${columnTitle}: add ${what} ${preferred} in a new ScheduleBuilder plan.${skippedNote}`}
+    >
+      {visible}
+    </a>
+  );
+}
 
 interface ColumnProps {
   column: BoardColumn;
@@ -42,7 +73,7 @@ interface ColumnProps {
   dragging: DragPayload | null;
   dragOver: boolean;
   dragInfo: TermDragInfo | null;
-  onDragStart: (event: DragEvent<HTMLDivElement>, payload: DragPayload) => void;
+  onDragStart: (event: DragEvent<HTMLElement>, payload: DragPayload) => void;
   onDragEnd: () => void;
   onDragEnterColumn: (term: string) => void;
   onDragLeaveColumn: (term: string) => void;
@@ -85,6 +116,18 @@ function SemesterColumn({
 
   const extras = isFuture ? state.extras.filter((e) => e.term === column.id) : [];
   const hasCards = column.slots.length > 0 || extras.length > 0 || takenCards.length > 0;
+
+  const termCodes: string[] = [];
+  if (isFuture) {
+    for (const slot of column.slots) {
+      const st = state.slots[slot.id];
+      if (st?.course) termCodes.push(st.course);
+    }
+    for (const extra of extras) termCodes.push(extra.code);
+  } else if (term) {
+    for (const taken of takenCards) termCodes.push(taken.code);
+  }
+  const sbPreload = term ? scheduleBuilderPreload(term, termCodes) : null;
 
   const termPos = (t: string) => editableTerms.indexOf(t);
   const moveTarget = (t: string, dir: -1 | 1): string | null => {
@@ -248,48 +291,59 @@ function SemesterColumn({
         )}
       </div>
 
-      {isFuture && term && (
+      {term && (isFuture || sbPreload) && (
         <div className="col-foot">
-          {dragging && dragInfo && (
-            <div
-              className={`col-drag-note ${
-                dragInfo.eligible ? "is-eligible" : dragCurrent ? "is-current" : "is-blocked"
-              } ${dragOver ? "is-hover" : ""}`}
-              role="status"
-              aria-live="polite"
-            >
-              {dragInfo.eligible ? (
-                <>
-                  <span className="col-drag-credit">
-                    {dragInfo.creditsBefore} + {dragInfo.courseCredits} = {dragInfo.creditsAfter} /
-                    {dragInfo.maxCredits} cr
-                  </span>
-                  {dragInfo.fills && (
-                    <span className="col-drag-fill">
-                      Fills: <strong>{dragInfo.fills}</strong>
-                    </span>
+          {sbPreload && <TermScheduleBuilderLink columnTitle={column.title} preload={sbPreload} />}
+          {isFuture && (
+            <>
+              {dragging && dragInfo && (
+                <div
+                  className={`col-drag-note ${
+                    dragInfo.eligible ? "is-eligible" : dragCurrent ? "is-current" : "is-blocked"
+                  } ${dragOver ? "is-hover" : ""}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {dragInfo.eligible ? (
+                    dragging?.kind === "requirement" ? (
+                      <span className="col-drag-fill">
+                        Place empty box: <strong>{dragInfo.fills}</strong>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="col-drag-credit">
+                          {dragInfo.creditsBefore} + {dragInfo.courseCredits} = {dragInfo.creditsAfter} /
+                          {dragInfo.maxCredits} cr
+                        </span>
+                        {dragInfo.fills && (
+                          <span className="col-drag-fill">
+                            Fills: <strong>{dragInfo.fills}</strong>
+                          </span>
+                        )}
+                        {dragInfo.checkCatalog && (
+                          <span className="col-drag-catalog">Check catalog for offering term</span>
+                        )}
+                      </>
+                    )
+                  ) : dragCurrent ? (
+                    <span className="col-drag-reason">Current term</span>
+                  ) : (
+                    <span className="col-drag-reason">{dragInfo.reason}</span>
                   )}
-                  {dragInfo.checkCatalog && (
-                    <span className="col-drag-catalog">Check catalog for offering term</span>
-                  )}
-                </>
-              ) : dragCurrent ? (
-                <span className="col-drag-reason">Current term</span>
-              ) : (
-                <span className="col-drag-reason">{dragInfo.reason}</span>
+                </div>
               )}
-            </div>
-          )}
-          <button
-            type="button"
-            className="add-course-btn"
-            onClick={() => onOpenPicker({ kind: "extra", term })}
-            title={`Add an extra or replacement course to ${column.title}`}
-          >
-            <PlusIcon size={14} /> Add course
-          </button>
-          {column.slots.length === 0 && extras.length === 0 && (
-            <p className="col-drop-hint">{dragging ? "Drop here" : "Empty term"}</p>
+              <button
+                type="button"
+                className="add-course-btn"
+                onClick={() => onOpenPicker({ kind: "extra", term })}
+                title={`Add a course to ${column.title}. It fills a matching requirement box when one is open.`}
+              >
+                <PlusIcon size={14} /> Add course
+              </button>
+              {column.slots.length === 0 && extras.length === 0 && (
+                <p className="col-drop-hint">{dragging ? "Drop here" : "Empty term"}</p>
+              )}
+            </>
           )}
         </div>
       )}
@@ -308,6 +362,8 @@ export function Board({
   onDragStart,
   onDragEnd,
   onDropBankCourse,
+  onDropRequirement,
+  onRearrange,
 }: BoardProps) {
   const [dragOverTerm, setDragOverTerm] = useState<string | null>(null);
   const [showHistoryEdges, setShowHistoryEdges] = useState(true);
@@ -367,7 +423,9 @@ export function Board({
       }
       if (dragging.kind === "slot") dispatch({ type: "moveSlot", slotId: dragging.id, term });
       else if (dragging.kind === "extra") dispatch({ type: "moveExtra", id: dragging.id, term });
-      else {
+      else if (dragging.kind === "requirement") {
+        onDropRequirement(dragging.requirementId, term, dragging.preferredSlotId, dragging.requirementLabel);
+      } else {
         onDropBankCourse(dragging.code, term, dragging.preferredSlotId, dragging.requirementLabel);
       }
     }
@@ -395,17 +453,27 @@ export function Board({
             Eligible terms light up while you drag. Locked cards stay put.
           </p>
         </div>
-        <label className="check-toggle" title="Show prerequisite arrows between courses you have already completed">
-          <input
-            type="checkbox"
-            checked={showHistoryEdges}
-            onChange={(e) => setShowHistoryEdges(e.target.checked)}
-          />
-          <span className="check-box" aria-hidden="true" />
-          <span>
-            History arrows <span className="muted">({historyEdgeCount})</span>
-          </span>
-        </label>
+        <div className="board-head-actions">
+          <button
+            type="button"
+            className="btn btn-small btn-ghost rearrange-btn"
+            onClick={onRearrange}
+            title="Try to move placed classes into matching requirement boxes and better terms"
+          >
+            <SwapIcon size={14} /> Rearrange
+          </button>
+          <label className="check-toggle" title="Show prerequisite arrows between courses you have already completed">
+            <input
+              type="checkbox"
+              checked={showHistoryEdges}
+              onChange={(e) => setShowHistoryEdges(e.target.checked)}
+            />
+            <span className="check-box" aria-hidden="true" />
+            <span>
+              History arrows <span className="muted">({historyEdgeCount})</span>
+            </span>
+          </label>
+        </div>
       </div>
 
       <div className="legend" aria-label="Legend">

@@ -11,11 +11,19 @@ import {
   saveStoredAudit,
   upsertParsedSources,
 } from "./auditStore";
+import { decodePlan, encodeSeed, exportPlanFile } from "./serialize";
 import type { ParsedSource } from "./auditStore";
 import { REQUIRED_MAJOR_POOLS, REQUIRED_MINOR_POOLS } from "./apasParser";
 import type { ParsedReport, ReportKind } from "./apasParser";
-import { AUDIT, TAKEN_LABELS } from "./curriculum";
-import { createDefaultState, planReducer } from "./state";
+import {
+  AUDIT,
+  REQUIREMENTS,
+  SECTION_META,
+  SLOT_DEFS,
+  TAKEN_LABELS,
+  curriculumSignature,
+} from "./curriculum";
+import { createDefaultState, emptyRequirementPlan, planReducer } from "./state";
 import type { TakenCourse } from "./types";
 import { evaluatePlan } from "./validate";
 
@@ -136,6 +144,224 @@ describe("buildAuditOverride", () => {
     expect(override.taken.some((t) => t.code === "ART 1013")).toBe(false);
     const majorBundledCount = ORIGINAL.taken.filter((t) => TAKEN_LABELS[t.code]?.[0]?.section !== "minor").length;
     expect(override.taken).toHaveLength(majorBundledCount + 1);
+  });
+
+  test("a generic major combines its uploaded generic minor requirements and taken courses", () => {
+    const genericMajor: ParsedReport = {
+      kind: "major",
+      program: "Biology BA - Life Sciences",
+      taken: [row("BIOL 1011", "F 25", "A", { title: "General Biology I" })],
+      pools: { "gen-1:0": ["BIOL 2201", "BIOL 3101"] },
+      warnings: [],
+      format: "generic",
+      requirements: [
+        {
+          id: "gen-1",
+          label: "Biology Core",
+          section: "major",
+          poolKeys: ["gen-1:0"],
+          count: 1,
+          description: "Needs 1 course.",
+        },
+      ],
+    };
+    const genericMinor: ParsedReport = {
+      kind: "minor",
+      program: "Chemistry Minor",
+      taken: [row("CHEM 3411", "SP26", "B", { title: "Organic Chemistry II" })],
+      pools: { "gen-1:0": ["CHEM 3325", "CHEM 3411"] },
+      warnings: [],
+      format: "generic",
+      requirements: [
+        {
+          id: "gen-1",
+          label: "Chemistry Electives",
+          section: "minor",
+          poolKeys: ["gen-1:0"],
+          count: 1,
+          description: "Needs 1 course.",
+        },
+      ],
+    };
+
+    const override = buildAuditOverride([
+      source("1", "bio.pdf", genericMajor),
+      source("2", "chem-minor.pdf", genericMinor),
+    ]);
+
+    expect(override.generic?.program).toBe("Biology BA - Life Sciences");
+    expect(override.generic?.minorProgram).toBe("Chemistry Minor");
+    expect(override.sources.map((s) => s.name)).toEqual(["bio.pdf", "chem-minor.pdf"]);
+    expect(override.taken.map((t) => t.code)).toEqual(["BIOL 1011", "CHEM 3411"]);
+    expect(override.generic?.requirements.map((r) => `${r.section}:${r.label}`)).toEqual([
+      "major:Biology Core",
+      "minor:Chemistry Electives",
+    ]);
+    const reqPools = override.generic!.requirements.flatMap((r) => r.poolKeys);
+    expect(new Set(reqPools).size).toBe(2);
+    expect(reqPools.flatMap((key) => override.pools[key])).toEqual([
+      "BIOL 2201",
+      "BIOL 3101",
+      "CHEM 3325",
+      "CHEM 3411",
+    ]);
+
+    applyAuditOverride(override);
+    expect(REQUIREMENTS.map((r) => `${r.section}:${r.label}`)).toEqual([
+      "major:Biology Core",
+      "minor:Chemistry Electives",
+    ]);
+    expect(SECTION_META.minor.blurb).toBe("Chemistry Minor");
+    expect(curriculumSignature()).toContain("+Chemistry Minor");
+  });
+
+  test("a generic major keeps an uploaded curated Arts in Media minor", () => {
+    const genericMajor: ParsedReport = {
+      kind: "major",
+      program: "Marine Biology BS - Test Track",
+      taken: [row("BIOL 1011", "F 25", "A", { title: "General Biology I" })],
+      pools: { "gen-1:0": ["BIOL 2201"] },
+      warnings: [],
+      format: "generic",
+      requirements: [
+        {
+          id: "gen-1",
+          label: "Biology Core",
+          section: "major",
+          poolKeys: ["gen-1:0"],
+          count: 1,
+          description: "Needs 1 course.",
+        },
+      ],
+    };
+    const artsMinor = makeReport("minor", "MINOR", [row("ART 3300", "SP26", "B+")]);
+    const override = buildAuditOverride([
+      source("1", "bio.pdf", genericMajor),
+      source("2", "art.pdf", artsMinor),
+    ]);
+
+    expect(override.generic?.minorProgram).toBe("Arts in Media Minor");
+    expect(override.sources.map((s) => `${s.report.kind}:${s.name}`)).toEqual(["major:bio.pdf", "minor:art.pdf"]);
+    expect(override.pools["NCOREARTM:0"]).toEqual(["MINOR 1000"]);
+    expect(override.taken.map((t) => t.code)).toEqual(["BIOL 1011", "ART 3300"]);
+
+    applyAuditOverride(override);
+    expect(REQUIREMENTS.filter((r) => r.section === "major").map((r) => r.label)).toEqual(["Biology Core"]);
+    expect(REQUIREMENTS.filter((r) => r.section === "minor").map((r) => r.label)).toEqual([
+      "Core",
+      "Interdisciplinary Electives",
+      "Experiential Electives",
+      "Upper-Division Minor Credits",
+    ]);
+    expect(SECTION_META.minor.blurb).toBe("Arts in Media Minor");
+  });
+
+  test("a curated major keeps its requirements and taken courses when paired with a generic minor", () => {
+    const major = makeReport("major", "MAJOR", [row("CS 2500", "SP27", "A", { inProgress: true })]);
+    const minor: ParsedReport = {
+      kind: "minor",
+      program: "Chemistry Minor",
+      taken: [row("CHEM 3411", "SP26", "B", { title: "Organic Chemistry II" })],
+      pools: { "chem:0": ["CHEM 3325", "CHEM 3411"] },
+      warnings: [],
+      format: "generic",
+      requirements: [
+        {
+          id: "chem",
+          label: "Chemistry Electives",
+          section: "minor",
+          poolKeys: ["chem:0"],
+          count: 2,
+          description: "Needs 2 courses.",
+        },
+      ],
+    };
+    const override = buildAuditOverride([
+      source("1", "ce.pdf", major),
+      source("2", "chem.pdf", minor),
+    ]);
+
+    expect(override.generic?.curatedMajor).toBe(true);
+    expect(override.generic?.program).toBe("Computer Engineering BSCpE");
+    expect(override.generic?.minorProgram).toBe("Chemistry Minor");
+    expect(override.sources.map((s) => s.name)).toEqual(["ce.pdf", "chem.pdf"]);
+    expect(override.taken.map((t) => t.code).sort()).toEqual(["CHEM 3411", "CS 2500"]);
+    expect(override.generic?.requirements.some((r) => r.label === "Engineering Core I" && r.section === "major")).toBe(
+      true,
+    );
+    expect(override.generic?.requirements.some((r) => r.label === "Chemistry Electives" && r.section === "minor")).toBe(
+      true,
+    );
+    expect(override.pools["ORALCOMM:0"]).toEqual(["MAJOR 1000"]);
+
+    applyAuditOverride(override);
+    expect(curriculumSignature()).toBe("generic:Computer Engineering BSCpE+Chemistry Minor");
+    expect(REQUIREMENTS.some((r) => r.label === "Engineering Core I" && r.section === "major")).toBe(true);
+    expect(REQUIREMENTS.some((r) => r.label === "Chemistry Electives" && r.section === "minor")).toBe(true);
+    expect(REQUIREMENTS.some((r) => r.section === "minor" && r.label === "Core")).toBe(false);
+    expect(SLOT_DEFS.some((slot) => slot.id === "ethics")).toBe(true);
+    expect(SLOT_DEFS.some((slot) => slot.section === "minor" && slot.requirementId === "minor-gen-1")).toBe(true);
+    expect(AUDIT.taken.some((t) => t.code === "CS 2500")).toBe(true);
+    expect(TAKEN_LABELS["CHEM 3411"]).toBeDefined();
+
+    const state = emptyRequirementPlan(createDefaultState());
+    const slotIds = SLOT_DEFS.map((slot) => slot.id);
+    const seed = encodeSeed(state, override);
+    const file = exportPlanFile(state, override);
+    restoreBundledAudit();
+    const decoded = decodePlan(file);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(decoded.audit?.generic?.curatedMajor).toBe(true);
+      expect(decoded.audit?.generic?.program).toBe("Computer Engineering BSCpE");
+      expect(decoded.audit?.generic?.minorProgram).toBe("Chemistry Minor");
+      expect(decoded.state).toEqual(state);
+      applyAuditOverride(decoded.audit!);
+      expect(SLOT_DEFS.map((slot) => slot.id)).toEqual(slotIds);
+      expect(REQUIREMENTS.some((r) => r.label === "Engineering Core I")).toBe(true);
+    }
+    restoreBundledAudit();
+    const decodedSeed = decodePlan(seed);
+    expect(decodedSeed.ok).toBe(true);
+    if (decodedSeed.ok) expect(decodedSeed.state).toEqual(state);
+  });
+
+  test("saving a curated override while a generic program is active still uses the saved layout", () => {
+    const curated = buildAuditOverride([
+      source("1", "ce.pdf", makeReport("major", "MAJOR", [row("CS 2500", "SP27", "A")])),
+      source("2", "art.pdf", makeReport("minor", "MINOR", [row("ART 3300", "SP26", "B+")])),
+    ]);
+    restoreBundledAudit();
+    const curatedState = emptyRequirementPlan(createDefaultState());
+    const genericMajor: ParsedReport = {
+      kind: "major",
+      program: "Biology BA - Life Sciences",
+      taken: [row("BIOL 1011", "F 25", "A")],
+      pools: { "gen-1:0": ["BIOL 1011"] },
+      warnings: [],
+      format: "generic",
+      requirements: [
+        {
+          id: "gen-1",
+          label: "Biology Core",
+          section: "major",
+          poolKeys: ["gen-1:0"],
+          count: 1,
+          description: "Needs 1 course.",
+        },
+      ],
+    };
+    const generic = buildAuditOverride([source("3", "bio.pdf", genericMajor)]);
+    applyAuditOverride(generic);
+    expect(curriculumSignature()).toBe("generic:Biology BA - Life Sciences");
+
+    const seed = encodeSeed(curatedState, curated);
+    const decoded = decodePlan(seed);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(decoded.audit?.generic).toBeUndefined();
+      expect(decoded.state).toEqual(curatedState);
+    }
   });
 });
 
@@ -290,6 +516,46 @@ describe("localStorage persistence", () => {
 
       clearStoredAudit();
       expect(readStoredAudit()).toBeNull();
+    } finally {
+      uninstall();
+    }
+  });
+
+  test("malformed generic requirement fields are rejected", () => {
+    const uninstall = installFakeStorage();
+    try {
+      const genericMajor: ParsedReport = {
+        kind: "major",
+        program: "Biology BA - Life Sciences",
+        taken: [row("BIOL 1011", "F 25", "A")],
+        pools: { "gen-1:0": ["BIOL 1011"] },
+        warnings: [],
+        format: "generic",
+        requirements: [
+          {
+            id: "gen-1",
+            label: "Biology Core",
+            section: "major",
+            poolKeys: ["gen-1:0"],
+            count: 1,
+            description: "Needs 1 course.",
+          },
+        ],
+      };
+      const override = buildAuditOverride([source("1", "bio.pdf", genericMajor)]);
+      saveStoredAudit(override);
+      const base = JSON.parse(localStorage.getItem(AUDIT_STORAGE_KEY)!);
+      const patches = [{ kind: "bogus" }, { codes: "WRIT 1120" }, { excludeSubjects: {} }];
+      for (const patch of patches) {
+        const payload = clone(base);
+        payload.sources[0].report.requirements[0] = {
+          ...payload.sources[0].report.requirements[0],
+          ...patch,
+        };
+        localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(payload));
+        expect(readStoredAudit()).toBeNull();
+        expect(localStorage.getItem(AUDIT_STORAGE_KEY)).toBeNull();
+      }
     } finally {
       uninstall();
     }

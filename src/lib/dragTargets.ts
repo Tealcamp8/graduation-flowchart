@@ -2,17 +2,19 @@ import {
   AUDIT,
   FIRST_PLAN_TERM,
   SLOT_BY_ID,
-  courseInfo,
   courseRequirementTags,
   creditsOf,
 } from "./curriculum";
-import { findOpenSlotForCode, prereqsSatisfied, requirementLabelsFor } from "./bank";
+import {
+  findOpenSlotForCode,
+  prerequisiteGapReason,
+  requirementLabelsFor,
+} from "./bank";
 import type { PlacedIndex } from "./coverage";
-import { PREREQS } from "./prereqs";
 import { planReducer } from "./state";
 import { isTermId, parseTerm, termIndex, termLabel } from "./terms";
 import type { DragPayload, PlanIssue, PlanState } from "./types";
-import { creditsBeforeTerm, evaluatePlan, offeringAllowsTerm } from "./validate";
+import { courseAllowsTerm, evaluatePlan } from "./validate";
 import type { PlanEvaluation } from "./validate";
 
 export interface TermDragInfo {
@@ -37,6 +39,7 @@ function payloadCourse(state: PlanState, payload: DragPayload): {
   preferredSlotId?: string;
   requirementLabel?: string;
 } | null {
+  if (payload.kind === "requirement") return null;
   if (payload.kind === "bank") {
     return {
       code: payload.code,
@@ -69,22 +72,7 @@ function payloadCourse(state: PlanState, payload: DragPayload): {
 }
 
 function prereqBlockReason(placed: PlacedIndex, code: string, term: string): string | null {
-  const rule = PREREQS[code];
-  if (!rule) return null;
-  if (prereqsSatisfied(placed, code, term)) return null;
-  const idx = termIndex(term);
-  for (const group of rule.groups) {
-    const ok = placed.all.some(
-      (p) =>
-        group.anyOf.includes(p.code) &&
-        (p.termIdx < idx || (p.termIdx === idx && Boolean(group.concurrent))),
-    );
-    if (!ok) return `Needs ${group.anyOf.slice(0, 2).join(" or ")} first.`;
-  }
-  if (rule.minCredits && creditsBeforeTerm(placed, idx) < rule.minCredits) {
-    return `Needs ${rule.minCredits} credits before this term.`;
-  }
-  return "Prerequisite not met.";
+  return prerequisiteGapReason(placed, code, term);
 }
 
 function conciseIssue(
@@ -96,17 +84,20 @@ function conciseIssue(
 ): string {
   switch (issue.kind) {
     case "offering":
-      return "Not offered in this term.";
+      return "Not offered in this term. Try another term.";
     case "credits":
-      return `Over credit limit (${before} + ${creditsOf(code)} = ${after}/${max} cr).`;
+      return `Over credit limit (${before} + ${creditsOf(code)} = ${after}/${max} cr). Raise the limit or pick another term.`;
     case "summer":
-      return "Summer classes are off.";
+      return "Summer classes are off. Turn on summer classes.";
     case "target":
-      return "After your target term.";
+      return "After your target term. Move the target later.";
     case "prereq":
+      if (issue.message.includes("credits are completed or planned") || issue.message.includes("needs more credits")) {
+        return "Needs more credits before this term. Add credits in earlier terms or move the target later.";
+      }
       return issue.message.includes("needs") && issue.message.includes("first")
-        ? issue.message.replace(/^.*?needs /, "Needs ").replace(/ first.*$/, " first.")
-        : "Prerequisite not met.";
+        ? `${issue.message.replace(/^.*?needs /, "Needs ").replace(/ first.*$/, " first.")} Place the prerequisite in an earlier term.`
+        : "Prerequisite not met. Place the prerequisite in an earlier term.";
     case "duplicate":
       return issue.message.includes("already completed") ? "Already completed." : "Already in the plan.";
     default:
@@ -126,11 +117,37 @@ export function computeTermDragInfos(
   terms: string[],
 ): Map<string, TermDragInfo> {
   const out = new Map<string, TermDragInfo>();
+  if (payload.kind === "requirement") {
+    const max = state.inputs.maxCredits;
+    for (const term of terms) {
+      const before = evaluation.plannedCreditsByTerm[term] ?? 0;
+      let reason: string | null = null;
+      if (!isTermId(term) || termIndex(term) < termIndex(FIRST_PLAN_TERM)) reason = "Choose a future term.";
+      else if (parseTerm(term).season === "SU" && !state.inputs.includeSummer) {
+        reason = "Summer classes are off. Turn on summer classes.";
+      } else if (termIndex(term) > termIndex(state.inputs.expectedFinal)) {
+        reason = `After target (${termLabel(state.inputs.expectedFinal)}). Move the target later.`;
+      }
+      out.set(term, {
+        term,
+        code: "",
+        eligible: reason === null,
+        current: false,
+        reason,
+        creditsBefore: before,
+        creditsAfter: before,
+        maxCredits: max,
+        courseCredits: 0,
+        fills: payload.requirementLabel,
+        checkCatalog: false,
+      });
+    }
+    return out;
+  }
   const base = payloadCourse(state, payload);
   if (!base) return out;
 
   const { code, sourceTerm, uid, preferredSlotId, requirementLabel } = base;
-  const info = courseInfo(code);
   const courseCr = creditsOf(code);
   const max = state.inputs.maxCredits;
   if (payload.kind === "bank") {
@@ -149,15 +166,17 @@ export function computeTermDragInfos(
       if (!isTermId(term) || termIndex(term) < termIndex(FIRST_PLAN_TERM)) reason = "Choose a future term.";
       else if (taken) reason = "Already completed.";
       else if (planned) reason = "Already in the plan.";
-      else if (parseTerm(term).season === "SU" && !state.inputs.includeSummer) reason = "Summer classes are off.";
-      else if (termIndex(term) > termIndex(state.inputs.expectedFinal)) {
-        reason = `After target (${termLabel(state.inputs.expectedFinal)}).`;
-      } else if (offeringAllowsTerm(info.offered, term) === false) reason = "Not offered in this term.";
-      else {
+      else if (parseTerm(term).season === "SU" && !state.inputs.includeSummer) {
+        reason = "Summer classes are off. Turn on summer classes.";
+      } else if (termIndex(term) > termIndex(state.inputs.expectedFinal)) {
+        reason = `After target (${termLabel(state.inputs.expectedFinal)}). Move the target later.`;
+      } else if (courseAllowsTerm(code, term) === false) {
+        reason = "Not offered in this term. Try another term.";
+      } else {
         const prereq = prereqBlockReason(evaluation.placed, code, term);
         if (prereq) reason = prereq;
         else if (after > max) {
-          reason = `Over credit limit (${before} + ${courseCr} = ${after}/${max} cr).`;
+          reason = `Over credit limit (${before} + ${courseCr} = ${after}/${max} cr). Raise the limit or pick another term.`;
         }
       }
       out.set(term, {
@@ -171,7 +190,7 @@ export function computeTermDragInfos(
         maxCredits: max,
         courseCredits: courseCr,
         fills,
-        checkCatalog: offeringAllowsTerm(info.offered, term) === null,
+        checkCatalog: courseAllowsTerm(code, term) === null,
       });
     }
     return out;
@@ -193,7 +212,7 @@ export function computeTermDragInfos(
         maxCredits: max,
         courseCredits: courseCr,
         fills: base.fills,
-        checkCatalog: offeringAllowsTerm(info.offered, term) === null,
+        checkCatalog: courseAllowsTerm(code, term) === null,
       });
       continue;
     }
@@ -211,9 +230,9 @@ export function computeTermDragInfos(
       : candidateEval.errors;
     let reason: string | null = null;
     if (parseTerm(term).season === "SU" && !state.inputs.includeSummer) {
-      reason = "Summer classes are off.";
+      reason = "Summer classes are off. Turn on summer classes.";
     } else if (termIndex(term) > termIndex(state.inputs.expectedFinal)) {
-      reason = `After target (${termLabel(state.inputs.expectedFinal)}).`;
+      reason = `After target (${termLabel(state.inputs.expectedFinal)}). Move the target later.`;
     } else if (relevant.length > 0) {
       reason = conciseIssue(relevant[0], code, targetBefore, targetAfter, max);
     }
@@ -228,7 +247,7 @@ export function computeTermDragInfos(
       maxCredits: max,
       courseCredits: courseCr,
       fills: base.fills,
-      checkCatalog: offeringAllowsTerm(info.offered, term) === null,
+      checkCatalog: courseAllowsTerm(code, term) === null,
     });
   }
   return out;
@@ -236,6 +255,7 @@ export function computeTermDragInfos(
 
 /** Short requirement labels a card would fill, used in drag previews. */
 export function dragFillsLabels(state: PlanState, payload: DragPayload): string[] {
+  if (payload.kind === "requirement") return [payload.requirementLabel];
   if (payload.kind === "bank") {
     if (payload.requirementLabel) return [payload.requirementLabel];
     const open = findOpenSlotForCode(state, payload.code, payload.preferredSlotId);

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { buildBoardColumns, hiddenSlotCount } from "./board";
-import { REQUIREMENTS, SLOT_DEFS, courseInfo, slotAllowedCodes, SLOT_BY_ID } from "./curriculum";
+import { AUDIT, REQUIREMENTS, SLOT_DEFS, courseInfo, slotAllowedCodes, SLOT_BY_ID } from "./curriculum";
 import { buildPlaced } from "./coverage";
-import { planReducer, createDefaultState } from "./state";
+import { planReducer, createDefaultState, emptyRequirementPlan } from "./state";
 import { evaluatePlan, offeringAllowsTerm } from "./validate";
 import type { PlanAction } from "./state";
 
@@ -89,7 +89,8 @@ describe("default 7-semester plan", () => {
     expect(cols.find((c) => c.id === "F2030")?.isTarget).toBe(true);
     expect(cols.find((c) => c.id === "SP2027")?.kind).toBe("current");
     const slotCount = cols.reduce((n, c) => n + c.slots.length, 0);
-    expect(slotCount).toBe(SLOT_DEFS.length);
+    expect(slotCount).toBe(SLOT_DEFS.filter((def) => !state.slots[def.id]?.hidden).length);
+    expect(slotCount).toBe(31);
   });
 });
 
@@ -387,15 +388,49 @@ describe("scheduling validation", () => {
   });
 
   test("unknown catalog courses only produce a warning", () => {
-    const state = apply(createDefaultState(), { type: "addExtra", code: "MU 1004", term: "SP2028" });
+    const state = apply(createDefaultState(), { type: "addExtra", code: "ZZZ 1000", term: "SP2028" });
     const ev = evaluatePlan(state);
     expect(ev.errors).toEqual([]);
-    expect(ev.warnings.some((w) => w.kind === "unknown" && w.message.includes("MU 1004"))).toBe(true);
+    expect(ev.warnings.some((w) => w.kind === "unknown" && w.message.includes("ZZZ 1000"))).toBe(true);
     expect(ev.feasible).toBe(true);
   });
 });
 
+describe("catalog coverage", () => {
+  test("catalog metadata covers every APAS pool course, including BIOL 4402", () => {
+    const poolCodes = [...new Set(Object.values(AUDIT.pools).flat())];
+    const missing = poolCodes.filter((code) => !AUDIT.catalog[code]).sort();
+    expect(missing).toEqual([]);
+    expect(courseInfo("BIOL 4402")).toMatchObject({
+      title: "Trees of Life",
+      credits: 3,
+      offered: "Periodic Spring",
+      known: true,
+    });
+    expect(courseInfo("BIOL 3301")).toMatchObject({ title: "Patterning the Embryo", credits: 3, known: true });
+    expect(courseInfo("ENGR 1210")).toMatchObject({ title: "Introduction to Engineering", credits: 2, known: true });
+    expect(courseInfo("PSY 3020")).toMatchObject({ title: "Statistical Methods", credits: 4, known: true });
+    expect(courseInfo("MU 1013")).toMatchObject({ credits: 1, known: true });
+    expect(courseInfo("MU 1001")).toMatchObject({ title: "Introduction to Music", credits: 3 });
+    expect(courseInfo("PHIL 1001")).toMatchObject({ title: "Introduction to Philosophy", credits: 3 });
+    expect(courseInfo("SPAN 1101")).toMatchObject({ title: "Beginning Spanish I", credits: 4 });
+    expect(courseInfo("ARTH 2620")).toMatchObject({ title: "History of Photography", credits: 3 });
+  });
+});
+
 describe("state helpers", () => {
+  test("emptyRequirementPlan clears every bundled requirement box without filling terms", () => {
+    const state = emptyRequirementPlan(createDefaultState());
+    expect(Object.values(state.slots).every((slot) => slot.course === null)).toBe(true);
+    expect(Object.values(state.slots).filter((slot) => !slot.hidden)).toHaveLength(31);
+    expect(Object.values(state.slots).filter((slot) => slot.hidden)).toHaveLength(5);
+    expect(state.extras).toEqual([]);
+    expect(state.bank).toEqual([]);
+    const evaluation = evaluatePlan(state);
+    expect(evaluation.openBoxes).toBe(31);
+    expect(evaluation.plannedCredits).toBe(0);
+  });
+
   test("reset restores the default plan but keeps inputs", () => {
     const changed = apply(
       createDefaultState(),

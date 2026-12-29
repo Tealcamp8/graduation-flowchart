@@ -1,5 +1,10 @@
 import { AUDIT, SLOT_DEFS, courseInfo, courseRequirementTags, creditsOf, slotAllowedCodes } from "./curriculum";
 import { requirementAllowedCodes } from "./bank";
+import {
+  coursePriorityScore,
+  isRequiredPrereq,
+  requirementCoverageCount,
+} from "./priorities";
 import type { PlanState, Section } from "./types";
 import type { PlanEvaluation } from "./validate";
 
@@ -10,6 +15,9 @@ export interface RequirementBankOption {
   offered: string;
   known: boolean;
   otherLabels: string[];
+  requiredPrereq: boolean;
+  requirementCount: number;
+  priority: number;
 }
 
 export interface RequirementBankSlot {
@@ -72,18 +80,26 @@ export function buildRequirementBank(state: PlanState, evaluation: PlanEvaluatio
       )
       .map((code) => {
         const info = courseInfo(code);
+        const otherLabels = courseRequirementTags(code).filter(
+          (label) => label !== def.label && unmetLabels.has(label),
+        );
         return {
           code,
           title: info.title,
           credits: info.credits,
           offered: info.offered,
           known: info.known,
-          otherLabels: courseRequirementTags(code).filter((label) => label !== def.label && unmetLabels.has(label)),
+          otherLabels,
+          requiredPrereq: isRequiredPrereq(code),
+          requirementCount: requirementCoverageCount(code),
+          priority: coursePriorityScore(code, 1 + otherLabels.length),
         };
       })
       .sort(
         (a, b) =>
+          b.priority - a.priority ||
           b.otherLabels.length - a.otherLabels.length ||
+          b.requirementCount - a.requirementCount ||
           Number(b.known) - Number(a.known) ||
           creditsOf(b.code) - creditsOf(a.code) ||
           a.code.localeCompare(b.code),

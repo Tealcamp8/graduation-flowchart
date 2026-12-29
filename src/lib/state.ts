@@ -9,14 +9,19 @@ import {
   defaultExtraCourses,
 } from "./curriculum";
 import { addTerms, isTermId, termIndex } from "./terms";
+import type { SlotDef } from "./curriculum";
 import type { ExtraCourse, PlanInputs, PlanState, SlotState } from "./types";
 
 export const STATE_VERSION = 1 as const;
 
-export function defaultSlotState(): Record<string, SlotState> {
+export function defaultSlotState(defs: SlotDef[] = SLOT_DEFS): Record<string, SlotState> {
   const slots: Record<string, SlotState> = {};
-  for (const def of SLOT_DEFS) {
-    slots[def.id] = { course: def.defaultCourse, term: def.defaultTerm };
+  for (const def of defs) {
+    if (def.optional) {
+      slots[def.id] = { course: null, term: def.defaultTerm, hidden: true };
+    } else {
+      slots[def.id] = { course: def.defaultCourse, term: def.defaultTerm };
+    }
   }
   return slots;
 }
@@ -36,12 +41,27 @@ export function createDefaultState(): PlanState {
   };
 }
 
+/**
+ * Empty requirement boxes for the active curriculum, with the current inputs
+ * kept. Used after loading APAS reports: no courses are auto-filled into terms.
+ */
+export function emptyRequirementPlan(state: PlanState): PlanState {
+  const slots: Record<string, SlotState> = {};
+  for (const def of SLOT_DEFS) {
+    slots[def.id] = def.optional
+      ? { course: null, term: def.defaultTerm, hidden: true }
+      : { course: null, term: def.defaultTerm };
+  }
+  return { ...state, slots, extras: [], bank: [] };
+}
+
 export type PlanAction =
   | { type: "setInputs"; patch: Partial<PlanInputs> }
   | { type: "fillSlot"; slotId: string; code: string }
   | { type: "clearSlot"; slotId: string }
   | { type: "hideSlot"; slotId: string }
   | { type: "unhideAllSlots" }
+  | { type: "placeRequirementBox"; requirementId: string; term: string; preferredSlotId?: string }
   | { type: "moveSlot"; slotId: string; term: string }
   | { type: "addExtra"; code: string; term: string }
   | { type: "moveExtra"; id: string; term: string }
@@ -139,16 +159,68 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
     case "hideSlot": {
       const slot = state.slots[action.slotId];
       if (!slot || slot.course !== null) return state;
-      return { ...state, slots: { ...state.slots, [action.slotId]: { ...slot, hidden: true } } };
+      return {
+        ...state,
+        slots: {
+          ...state.slots,
+          [action.slotId]: {
+            course: null,
+            term: slot.term,
+            hidden: true,
+            ...(slot.origin ? { origin: slot.origin } : {}),
+          },
+        },
+      };
     }
 
     case "unhideAllSlots": {
       const slots: Record<string, SlotState> = { ...state.slots };
       for (const def of SLOT_DEFS) {
         const st = slots[def.id] ?? { course: null, term: def.defaultTerm };
-        if (st.hidden) slots[def.id] = { course: st.course, term: st.term };
+        if (!st.hidden) continue;
+        // Optional boxes (requirements with no template slot) only restore if
+        // the student placed them at least once.
+        if (def.optional && st.origin !== "picked") continue;
+        slots[def.id] = {
+          course: st.course,
+          term: st.term,
+          ...(st.origin ? { origin: st.origin } : {}),
+        };
       }
       return { ...state, slots };
+    }
+
+    case "placeRequirementBox": {
+      if (!isTermId(action.term) || termIndex(action.term) < termIndex(FIRST_PLAN_TERM)) return state;
+      const defs = SLOT_DEFS.filter((def) => def.requirementId === action.requirementId);
+      if (defs.length === 0) return state;
+      const hiddenDefs = defs.filter((def) => {
+        const st = state.slots[def.id];
+        return Boolean(st && st.course === null && st.hidden);
+      });
+      const hiddenDef =
+        (action.preferredSlotId ? hiddenDefs.find((def) => def.id === action.preferredSlotId) : undefined) ??
+        hiddenDefs[0];
+      if (hiddenDef) {
+        return {
+          ...state,
+          slots: {
+            ...state.slots,
+            [hiddenDef.id]: { course: null, term: action.term, origin: "picked" },
+          },
+        };
+      }
+      const openDef = defs.find((def) => {
+        const st = state.slots[def.id];
+        return Boolean(st && st.course === null && !st.hidden);
+      });
+      if (!openDef) return state;
+      const current = state.slots[openDef.id];
+      if (current.term === action.term) return state;
+      return {
+        ...state,
+        slots: { ...state.slots, [openDef.id]: { ...current, term: action.term } },
+      };
     }
 
     case "moveSlot": {
@@ -214,13 +286,17 @@ export function planReducer(state: PlanState, action: PlanAction): PlanState {
     }
 
     case "deleteFutureCourses": {
-      // Remove every scheduled future class and additional course. Locked
-      // history cards, inputs, hidden boxes, terms and the class bank stay.
+      // Remove every scheduled future class and additional course, and hide
+      // every empty requirement box so the chart is clear. Locked history
+      // cards, inputs, terms and the class bank stay.
       let changed = false;
       const slots: Record<string, SlotState> = { ...state.slots };
       for (const [id, slot] of Object.entries(slots)) {
         if (slot.course !== null) {
-          slots[id] = { ...slot, course: null };
+          slots[id] = { ...slot, course: null, hidden: true, autoHidden: true };
+          changed = true;
+        } else if (!slot.hidden) {
+          slots[id] = { ...slot, hidden: true, autoHidden: true };
           changed = true;
         }
       }

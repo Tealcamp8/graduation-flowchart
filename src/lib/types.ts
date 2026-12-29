@@ -51,6 +51,12 @@ export interface ParsedRequirement {
   /** Credits needed from the pools (when APAS states a credit total). */
   minCredits?: number;
   description: string;
+  /** Special requirement rule used by curated requirements moved into a generic layout. */
+  kind?: "pool" | "kdTotal" | "eeElectives" | "seniorDesign" | "minorUpper";
+  /** Fixed course list for a requirement without APAS pools. */
+  codes?: string[];
+  /** Subjects excluded from a requirement without APAS pools. */
+  excludeSubjects?: string[];
 }
 
 export interface PlanInputs {
@@ -63,6 +69,8 @@ export interface SlotState {
   course: string | null;
   term: string;
   hidden?: boolean;
+  /** Hidden by Delete future classes (not by a manual hide). */
+  autoHidden?: boolean;
   /** Where the course sat before it was first placed ("auto" = default plan). */
   origin?: "default" | "picked";
 }
@@ -116,14 +124,20 @@ export type PickerTarget = { kind: "slot"; slotId: string } | { kind: "extra"; t
 export type DragPayload =
   | { kind: "slot"; id: string }
   | { kind: "extra"; id: string }
+    | {
+    kind: "bank";
+    code: string;
+    /** Requirement card the course came from (for preferred box and label). */
+    requirementId?: string;
+    preferredSlotId?: string;
+    requirementLabel?: string;
+  }
   | {
-      kind: "bank";
-      code: string;
-      /** Requirement card the course came from (for preferred box and label). */
-      requirementId?: string;
-      preferredSlotId?: string;
-      requirementLabel?: string;
-    };
+    kind: "requirement";
+    requirementId: string;
+    requirementLabel: string;
+    preferredSlotId?: string;
+  };
 
 export interface PlanIssue {
   id: string;

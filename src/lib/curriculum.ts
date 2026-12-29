@@ -319,6 +319,10 @@ export interface SlotDef {
   group?: "srdes";
   /** Order inside a semester column. */
   order: number;
+  /** On-demand box: starts hidden and appears when its requirement is dragged into a term. */
+  optional?: boolean;
+  /** Minimum course number level allowed in this slot's picker. */
+  minLevel?: number;
 }
 
 export const SLOT_DEFS: SlotDef[] = [
@@ -644,6 +648,65 @@ export const SLOT_DEFS: SlotDef[] = [
     defaultTerm: "F2030",
     order: 5,
   },
+  // Optional requirement boxes. They start hidden and appear only when the
+  // student drags that requirement from the bank into a term.
+  {
+    id: "free-finearts",
+    requirementId: "fineArts",
+    section: "lided",
+    boxLabel: "Fine Arts",
+    poolKeys: ["FINEARTS2:0", "FINEARTS2:1"],
+    defaultCourse: null,
+    defaultTerm: "F2030",
+    order: 90,
+    optional: true,
+  },
+  {
+    id: "free-humanities",
+    requirementId: "humanities",
+    section: "lided",
+    boxLabel: "Humanities",
+    poolKeys: ["HUMAN:0"],
+    defaultCourse: null,
+    defaultTerm: "F2030",
+    order: 91,
+    optional: true,
+  },
+  {
+    id: "free-socsci2",
+    requirementId: "socSci2",
+    section: "lided",
+    boxLabel: "2nd Social Sciences",
+    poolKeys: ["SOCSCI:0"],
+    excludeSubjects: ["POL"],
+    defaultCourse: null,
+    defaultTerm: "F2030",
+    order: 92,
+    optional: true,
+  },
+  {
+    id: "free-kdtotal",
+    requirementId: "kdTotal",
+    section: "lided",
+    boxLabel: "Knowledge Domain total",
+    poolKeys: ["FINEARTS2:0", "FINEARTS2:1", "HUMAN:0", "SOCSCI:0", "NATSCI2:0", "NATSCILAB:0"],
+    defaultCourse: null,
+    defaultTerm: "F2030",
+    order: 93,
+    optional: true,
+  },
+  {
+    id: "free-minorupper",
+    requirementId: "minorUpper",
+    section: "minor",
+    boxLabel: "Upper-Division Minor Credits",
+    poolKeys: ["NCOREARTM:0", "NELE1ARTM:0", "NELE2ARTM:0", "NRES-ARTM:0"],
+    minLevel: 3000,
+    defaultCourse: null,
+    defaultTerm: "F2030",
+    order: 94,
+    optional: true,
+  },
 ];
 
 export const SLOT_BY_ID: Record<string, SlotDef> = Object.fromEntries(SLOT_DEFS.map((s) => [s.id, s]));
@@ -770,6 +833,7 @@ export function slotAllowedCodes(slot: SlotDef, audit: AuditData = AUDIT): strin
   return all.filter((code) => {
     if (seen.has(code)) return false;
     if (slot.excludeSubjects?.includes(subjectOf(code))) return false;
+    if (slot.minLevel !== undefined && numberLevel(code) < slot.minLevel) return false;
     seen.add(code);
     return true;
   });
@@ -814,7 +878,7 @@ export function courseRequirementTags(code: string, audit: AuditData = AUDIT): s
       if (poolCodes("MCOR5CPE:0", audit).includes(code)) tags.push("Senior Design");
     } else if (req.kind === "minorUpper") {
       const minorSet = unionPools(["NCOREARTM:0", "NELE1ARTM:0", "NELE2ARTM:0", "NRES-ARTM:0"], audit);
-      if (minorSet.includes(code) && numberLevel(code) >= 3000) subjects.add("Minor upper-division");
+      if (minorSet.includes(code) && numberLevel(code) >= 3000) subjects.add("Upper-Division Minor Credits");
     }
   }
   for (const s of subjects) tags.push(s);
@@ -833,6 +897,7 @@ const BUNDLED_SNAPSHOT = {
 };
 
 let activeGenericProgram: string | null = null;
+let activeGenericMinorProgram: string | null = null;
 let activeUmdSamplePlan: UmdSamplePlan | null = null;
 let genericSampleExtras: ExtraCourse[] = [];
 let genericSampleFinalTerm: string | null = null;
@@ -840,7 +905,9 @@ let genericSampleUsesSummer = false;
 
 /** Identifier for the active requirement layout; changes trigger a plan reset. */
 export function curriculumSignature(): string {
-  return activeGenericProgram ? `generic:${activeGenericProgram}` : "bundled";
+  return activeGenericProgram
+    ? `generic:${activeGenericProgram}${activeGenericMinorProgram ? `+${activeGenericMinorProgram}` : ""}`
+    : "bundled";
 }
 
 export function isGenericCurriculum(): boolean {
@@ -870,8 +937,8 @@ export function defaultExtraCourses(): ExtraCourse[] {
   return genericSampleExtras.map((extra) => ({ ...extra }));
 }
 
-function genericCreditFor(code: string, taken: TakenCourse[]): number {
-  const cat = AUDIT.catalog[code];
+function genericCreditFor(code: string, taken: TakenCourse[], audit: AuditData = AUDIT): number {
+  const cat = audit.catalog[code];
   if (cat && typeof cat.credits === "number") return cat.credits;
   const row = taken.find((t) => t.code === code);
   return row ? row.credits : 0;
@@ -883,11 +950,12 @@ function genericNeed(
   codes: Set<string>,
   taken: TakenCourse[],
   allowed: Set<string>,
+  audit: AuditData = AUDIT,
 ): number {
   const matched = [...codes].filter((code) => allowed.has(code));
-  const credits = matched.reduce((sum, code) => sum + genericCreditFor(code, taken), 0);
+  const credits = matched.reduce((sum, code) => sum + genericCreditFor(code, taken, audit), 0);
   const allKnown = matched.every((code) => {
-    const cat = AUDIT.catalog[code];
+    const cat = audit.catalog[code];
     return Boolean(cat && typeof cat.credits === "number") || taken.some((t) => t.code === code);
   });
   const countMet = def.count === undefined || matched.length >= def.count;
@@ -912,6 +980,8 @@ interface DraftSlot {
   section: Section;
   boxLabel: string;
   poolKeys: string[];
+  codes?: string[];
+  excludeSubjects?: string[];
   defaultCourse: string | null;
   defaultTerm: string;
   order: number;
@@ -1002,6 +1072,8 @@ function blankDraft(def: RequirementDef, course: string | null): DraftSlot {
     section: def.section,
     boxLabel: def.label,
     poolKeys: [...(def.poolKeys ?? [])],
+    ...(def.codes ? { codes: [...def.codes] } : {}),
+    ...(def.excludeSubjects ? { excludeSubjects: [...def.excludeSubjects] } : {}),
     defaultCourse: course,
     defaultTerm: "",
     order: 0,
@@ -1015,6 +1087,8 @@ function finalizeSlots(drafts: DraftSlot[]): SlotDef[] {
     section: draft.section,
     boxLabel: draft.boxLabel,
     poolKeys: [...draft.poolKeys],
+    ...(draft.codes ? { codes: [...draft.codes] } : {}),
+    ...(draft.excludeSubjects ? { excludeSubjects: [...draft.excludeSubjects] } : {}),
     defaultCourse: draft.defaultCourse,
     defaultTerm: draft.defaultTerm,
     order: draft.order,
@@ -1025,14 +1099,18 @@ function buildGenericSlots(
   defs: RequirementDef[],
   taken: TakenCourse[],
   samplePlan: UmdSamplePlan | null,
+  audit: AuditData = AUDIT,
 ): { slots: SlotDef[]; extras: ExtraCourse[]; finalTerm: string | null; usesSummer: boolean; matchedSample: boolean } {
   const takenCodes = new Set(taken.map((t) => t.code));
   const allowedByDef = new Map<string, Set<string>>();
   const initialNeed = new Map<string, number>();
   for (const def of defs) {
-    const allowed = new Set(unionPools(def.poolKeys ?? [], AUDIT));
+    const allowed = new Set([...unionPools(def.poolKeys ?? [], audit), ...(def.codes ?? [])]);
+    for (const code of [...allowed]) {
+      if (def.excludeSubjects?.includes(subjectOf(code))) allowed.delete(code);
+    }
     allowedByDef.set(def.id, allowed);
-    initialNeed.set(def.id, genericNeed(def, takenCodes, taken, allowed));
+    initialNeed.set(def.id, genericNeed(def, takenCodes, taken, allowed, audit));
   }
 
   if (!samplePlan) {
@@ -1092,7 +1170,7 @@ function buildGenericSlots(
         usedCodes.add(code);
         concreteCodes.add(code);
       } else {
-        const info = AUDIT.catalog[code];
+        const info = audit.catalog[code];
         if (!info || typeof info.credits !== "number") continue;
         bucketFor(keyFor(term)).extras.push({ code, term: "" });
         usedCodes.add(code);
@@ -1106,7 +1184,7 @@ function buildGenericSlots(
   const coveredCodes = new Set([...takenCodes, ...concreteCodes]);
   const needs = new Map<string, number>();
   for (const def of defs) {
-    needs.set(def.id, genericNeed(def, coveredCodes, taken, allowedByDef.get(def.id) ?? new Set()));
+    needs.set(def.id, genericNeed(def, coveredCodes, taken, allowedByDef.get(def.id) ?? new Set(), audit));
   }
 
   // 3. Walk the sample plan in order. Placeholders become dotted choice
@@ -1221,54 +1299,79 @@ function buildGenericSlots(
   return { slots, extras: finalExtras, finalTerm, usesSummer, matchedSample: true };
 }
 
-/**
- * Replace the requirement definitions, template slots and taken labels with
- * those parsed from an arbitrary APAS report. The bundled data is kept in a
- * snapshot and can be restored with restoreBundledCurriculum().
- *
- * Every remaining requirement gets an empty dotted choice box across the
- * default future terms. The app then smart-fills those boxes. An official UMD
- * Duluth sample plan match is kept only as a reference for the separate
- * Sample plans view.
- */
-export function applyGenericCurriculum(
-  program: string,
-  parsed: ParsedRequirement[],
-  taken: TakenCourse[],
-): void {
-  const defs: RequirementDef[] = parsed.map((req, index) => {
+function genericRequirementDefs(parsed: ParsedRequirement[]): RequirementDef[] {
+  return parsed.map((req, index) => {
     const def: RequirementDef = {
       id: req.id || `gen-${index + 1}`,
       section: req.section,
       label: req.label,
       description: req.description || `Uploaded APAS requirement: ${req.label}.`,
-      kind: "pool",
+      kind: req.kind ?? "pool",
       poolKeys: [...req.poolKeys],
     };
     if (req.count !== undefined) def.count = req.count;
     if (req.minCredits !== undefined) def.minCredits = req.minCredits;
+    if (req.codes) def.codes = [...req.codes];
+    if (req.excludeSubjects) def.excludeSubjects = [...req.excludeSubjects];
     return def;
   });
+}
 
-  const samplePlan = findSamplePlan(program);
-  const built = buildGenericSlots(defs, taken, null);
-  const newSlots = built.slots;
+/**
+ * Build the slot layout for a saved generic APAS override without changing
+ * the active curriculum. Used when decoding seed codes and plan files that
+ * carry their own APAS major/minor data.
+ */
+export function genericSlotDefsFor(
+  parsed: ParsedRequirement[],
+  taken: TakenCourse[],
+  pools: Record<string, string[]>,
+): SlotDef[] {
+  const defs = genericRequirementDefs(parsed);
+  const audit: AuditData = { ...AUDIT, taken, pools };
+  return buildGenericSlots(defs, taken, null, audit).slots;
+}
 
+/**
+ * Slot layout for a curated major paired with a generic minor: the bundled
+ * major/Lib Ed/support boxes stay, and the minor's boxes are generated.
+ */
+export function curatedMajorSlotDefsFor(
+  parsed: ParsedRequirement[],
+  taken: TakenCourse[],
+  pools: Record<string, string[]>,
+): SlotDef[] {
+  const minorParsed = parsed.filter((req) => req.section === "minor");
+  const audit: AuditData = { ...AUDIT, taken, pools };
+  const majorSlots = bundledSlotDefs().filter((slot) => slot.section !== "minor");
+  const minorSlots = buildGenericSlots(genericRequirementDefs(minorParsed), taken, null, audit).slots;
+  return [...majorSlots, ...minorSlots];
+}
+
+function applyCurriculumLayout(
+  defs: RequirementDef[],
+  slots: SlotDef[],
+  taken: TakenCourse[],
+  program: string,
+  minorProgram: string | undefined,
+  samplePlan: UmdSamplePlan | null,
+): void {
   REQUIREMENTS.splice(0, REQUIREMENTS.length, ...defs);
   for (const key of Object.keys(REQUIREMENT_BY_ID)) delete REQUIREMENT_BY_ID[key];
   for (const def of defs) REQUIREMENT_BY_ID[def.id] = def;
 
-  SLOT_DEFS.splice(0, SLOT_DEFS.length, ...newSlots);
+  SLOT_DEFS.splice(0, SLOT_DEFS.length, ...slots);
   for (const key of Object.keys(SLOT_BY_ID)) delete SLOT_BY_ID[key];
-  for (const def of newSlots) SLOT_BY_ID[def.id] = def;
+  for (const def of slots) SLOT_BY_ID[def.id] = def;
 
   for (const key of Object.keys(TAKEN_LABELS)) delete TAKEN_LABELS[key];
   for (const t of taken) {
     const labels: LabelInfo[] = [];
     for (const def of defs) {
       if (labels.length >= 2) break;
-      const allowed = new Set(unionPools(def.poolKeys ?? [], AUDIT));
+      const allowed = new Set([...unionPools(def.poolKeys ?? [], AUDIT), ...(def.codes ?? [])]);
       if (!allowed.has(t.code)) continue;
+      if (def.excludeSubjects?.includes(subjectOf(t.code))) continue;
       if (labels.some((l) => l.text === def.label && l.section === def.section)) continue;
       labels.push({ text: def.label, section: def.section });
     }
@@ -1280,13 +1383,63 @@ export function applyGenericCurriculum(
     label: /\bminor\b/i.test(program) && !/\bmajor\b/i.test(program) ? "Program" : "Major",
     blurb: program,
   };
-  SECTION_META.minor = { label: "Minor", blurb: program };
+  SECTION_META.minor = { label: "Minor", blurb: minorProgram ?? program };
   SECTION_META.support = { label: "Support", blurb: "Prior credit / free elective" };
   activeGenericProgram = program;
+  activeGenericMinorProgram = minorProgram ?? null;
   activeUmdSamplePlan = samplePlan;
   genericSampleExtras = [];
   genericSampleFinalTerm = null;
   genericSampleUsesSummer = false;
+}
+
+/**
+ * Replace the requirement definitions, template slots and taken labels with
+ * those parsed from an arbitrary APAS report. The bundled data is kept in a
+ * snapshot and can be restored with restoreBundledCurriculum().
+ *
+ * Every remaining requirement gets an empty dotted choice box across the
+ * default future terms. An official UMD Duluth sample plan match is kept only
+ * as a reference for the separate Sample plans view.
+ */
+export function applyGenericCurriculum(
+  program: string,
+  parsed: ParsedRequirement[],
+  taken: TakenCourse[],
+  minorProgram?: string,
+): void {
+  const defs = genericRequirementDefs(parsed);
+  const samplePlan = findSamplePlan(program);
+  const built = buildGenericSlots(defs, taken, null);
+  applyCurriculumLayout(defs, built.slots, taken, program, minorProgram, samplePlan);
+}
+
+/**
+ * Keep the curated Computer Engineering major layout when the uploaded minor
+ * is generic: bundled major boxes plus generated boxes for the generic minor.
+ */
+export function applyCuratedMajorWithGenericMinor(
+  program: string,
+  parsed: ParsedRequirement[],
+  taken: TakenCourse[],
+  minorProgram?: string,
+): void {
+  const defs = genericRequirementDefs(parsed);
+  const minorParsed = parsed.filter((req) => req.section === "minor");
+  const majorSlots = bundledSlotDefs().filter((slot) => slot.section !== "minor");
+  const minorSlots = buildGenericSlots(genericRequirementDefs(minorParsed), taken, null).slots;
+  applyCurriculumLayout(defs, [...majorSlots, ...minorSlots], taken, program, minorProgram, null);
+}
+
+/** Bundled requirement definitions (used when a minor is combined with a generic major). */
+export function bundledRequirementDefs(section?: Section): RequirementDef[] {
+  const all = JSON.parse(JSON.stringify(BUNDLED_SNAPSHOT.requirements)) as RequirementDef[];
+  return section ? all.filter((def) => def.section === section) : all;
+}
+
+/** Bundled template slots, even while a generic curriculum is active. */
+export function bundledSlotDefs(): SlotDef[] {
+  return JSON.parse(JSON.stringify(BUNDLED_SNAPSHOT.slots)) as SlotDef[];
 }
 
 /** Put the bundled CE + Arts curriculum definitions back in memory. */
@@ -1305,6 +1458,7 @@ export function restoreBundledCurriculum(): void {
     SECTION_META[section] = { ...BUNDLED_SNAPSHOT.sectionMeta[section] };
   }
   activeGenericProgram = null;
+  activeGenericMinorProgram = null;
   activeUmdSamplePlan = null;
   genericSampleExtras = [];
   genericSampleFinalTerm = null;

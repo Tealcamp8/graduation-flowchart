@@ -1,4 +1,10 @@
 import type { DragEvent, MouseEvent } from "react";
+import {
+  availabilityFor,
+  availabilityStatusText,
+  availabilitySummaryText,
+  scheduleBuilderCheckUrl,
+} from "../lib/availability";
 import { SECTION_META, courseInfo, creditsOf, takenLabels } from "../lib/curriculum";
 import type { SlotDef } from "../lib/curriculum";
 import type { AlsoTag } from "../lib/coverage";
@@ -84,6 +90,10 @@ export function PlannedCard({
   onClear,
 }: PlannedCardProps) {
   const info = courseInfo(code);
+  const exactAvailability = availabilityFor(code, term);
+  const offering = availabilityStatusText(code, term) ?? info.offered;
+  const sbSummary = availabilitySummaryText(code);
+  const sbCheckUrl = scheduleBuilderCheckUrl(code, term);
   const section = slot?.section ?? "support";
   const boxLabel = slot ? slot.boxLabel : "Additional course";
   const legend = slot
@@ -94,7 +104,8 @@ export function PlannedCard({
   const note = slot?.note;
   const tip = [
     `${code} — ${info.title}`,
-    `${creditsText} · ${info.offered}`,
+    `${creditsText} · ${offering}`,
+    sbSummary ?? "",
     prereqText(code) ?? "No prerequisite rule in the dataset.",
     note ?? "",
   ]
@@ -139,7 +150,26 @@ export function PlannedCard({
         </div>
         <div className="course-title">{info.title}</div>
         <div className="course-meta">
-          <span className="meta-offered">{info.offered}</span>
+          <span
+            className={`meta-offered ${exactAvailability ? "has-sb" : ""}`}
+            title={sbSummary ?? undefined}
+          >
+            {offering}
+          </span>
+          {sbCheckUrl && (
+            <a
+              className="sb-check-link"
+              href={sbCheckUrl}
+              target="_blank"
+              rel="noreferrer"
+              onMouseDown={stop}
+              onClick={stop}
+              draggable={false}
+              title={`Check ${code} for ${termLabel(term)} in ScheduleBuilder`}
+            >
+              Check in ScheduleBuilder ↗
+            </a>
+          )}
         </div>
         <IssueChips issues={issues} />
 

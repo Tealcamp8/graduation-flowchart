@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseApasText } from "./apasParser";
+import type { ParsedReport } from "./apasParser";
 import {
   AUDIT_STORAGE_KEY,
   applyAuditOverride,
@@ -22,7 +23,8 @@ import {
   curriculumSignature,
   takenLabels,
 } from "./curriculum";
-import { createDefaultState, planReducer } from "./state";
+import { decodePlan, encodeSeed, exportPlanFile } from "./serialize";
+import { createDefaultState, emptyRequirementPlan, planReducer } from "./state";
 import { evaluatePlan } from "./validate";
 
 // Synthetic generic APAS text (made-up student). No real APAS PII.
@@ -309,7 +311,8 @@ describe("generic APAS runtime", () => {
     restoreBundledAudit();
     expect(curriculumSignature()).toBe("bundled");
     expect(REQUIREMENTS).toHaveLength(23);
-    expect(SLOT_DEFS).toHaveLength(31);
+    expect(SLOT_DEFS.filter((s) => !s.optional)).toHaveLength(31);
+    expect(SLOT_DEFS.filter((s) => s.optional)).toHaveLength(5);
     expect(AUDIT.taken).toEqual(ORIGINAL.taken);
     expect(AUDIT.pools).toEqual(ORIGINAL.pools);
     expect(AUDIT.meta).toEqual(ORIGINAL.meta);
@@ -317,6 +320,84 @@ describe("generic APAS runtime", () => {
     const state = createDefaultState();
     expect(state.slots["core1-ee2212"]).toEqual({ course: "EE 2212", term: "SP2028" });
     expect(evaluatePlan(state).feasible).toBe(true);
+  });
+
+  test("applying APAS data leaves every requirement box empty and keeps inputs", () => {
+    const outcome = parseApasText(BIO_TEXT);
+    if (!outcome.ok) throw new Error(outcome.error);
+    const override = buildAuditOverride(upsertParsedSources([], outcome.reports, "bio.pdf"));
+    applyAuditOverride(override);
+    const withInputs = planReducer(createDefaultState(), {
+      type: "setInputs",
+      patch: { maxCredits: 18, includeSummer: true },
+    });
+    const empty = emptyRequirementPlan(withInputs);
+    expect(empty.inputs).toEqual({ ...DEFAULT_INPUTS, maxCredits: 18, includeSummer: true });
+    expect(Object.keys(empty.slots)).toHaveLength(SLOT_DEFS.length);
+    expect(Object.values(empty.slots).every((slot) => slot.course === null)).toBe(true);
+    expect(Object.values(empty.slots).every((slot) => !slot.hidden)).toBe(true);
+    expect(empty.extras).toEqual([]);
+    expect(empty.bank).toEqual([]);
+    const evaluation = evaluatePlan(empty);
+    expect(evaluation.openBoxes).toBe(SLOT_DEFS.length);
+    expect(evaluation.plannedCredits).toBe(0);
+  });
+
+  test("saved seed codes and JSON files carry APAS major/minor data and restore the curriculum", () => {
+    const outcome = parseApasText(BIO_TEXT);
+    if (!outcome.ok) throw new Error(outcome.error);
+    const minorReport: ParsedReport = {
+      kind: "minor",
+      program: "Chemistry Minor",
+      taken: [{ code: "CHEM 3411", term: "SP26", credits: 3, grade: "B", inProgress: false, title: "Organic Chemistry II" }],
+      pools: { "chem-req:0": ["CHEM 3325", "CHEM 3411"] },
+      warnings: [],
+      format: "generic",
+      requirements: [
+        {
+          id: "chem-req",
+          label: "Chemistry Electives",
+          section: "minor",
+          poolKeys: ["chem-req:0"],
+          count: 1,
+          description: "Needs 1 course.",
+        },
+      ],
+    };
+    const override = buildAuditOverride(upsertParsedSources([], [...outcome.reports, minorReport], "bio-chem.pdf"));
+    applyAuditOverride(override);
+    const state = emptyRequirementPlan(createDefaultState());
+    const slotIds = SLOT_DEFS.map((slot) => slot.id);
+    const seed = encodeSeed(state, override);
+    const file = exportPlanFile(state, override);
+    expect(seed.startsWith("GF2.")).toBe(true);
+    expect(file).toContain('"audit"');
+    expect(file).toContain('"Chemistry Minor"');
+
+    restoreBundledAudit();
+    expect(curriculumSignature()).toBe("bundled");
+
+    const fromSeed = decodePlan(seed);
+    expect(fromSeed.ok).toBe(true);
+    if (!fromSeed.ok) return;
+    expect(fromSeed.state).toEqual(state);
+    expect(fromSeed.audit?.generic?.program).toBe("Biology BA - Life Sciences");
+    expect(fromSeed.audit?.generic?.minorProgram).toBe("Chemistry Minor");
+    applyAuditOverride(fromSeed.audit!);
+    expect(curriculumSignature()).toBe("generic:Biology BA - Life Sciences+Chemistry Minor");
+    expect(SLOT_DEFS.map((slot) => slot.id)).toEqual(slotIds);
+    expect(REQUIREMENTS.some((r) => r.label === "Chemistry Electives" && r.section === "minor")).toBe(true);
+
+    restoreBundledAudit();
+    const fromFile = decodePlan(file);
+    expect(fromFile.ok).toBe(true);
+    if (!fromFile.ok) return;
+    expect(fromFile.state).toEqual(state);
+    expect(fromFile.audit?.generic?.program).toBe("Biology BA - Life Sciences");
+    expect(fromFile.audit?.generic?.minorProgram).toBe("Chemistry Minor");
+    applyAuditOverride(fromFile.audit!);
+    expect(curriculumSignature()).toBe("generic:Biology BA - Life Sciences+Chemistry Minor");
+    expect(SLOT_DEFS.map((slot) => slot.id)).toEqual(slotIds);
   });
 
   test("generic overrides persist in localStorage and malformed generic reports are rejected", () => {

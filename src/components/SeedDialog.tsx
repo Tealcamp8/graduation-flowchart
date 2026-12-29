@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { AuditOverride } from "../lib/auditStore";
 import { decodePlan, encodeSeed } from "../lib/serialize";
 import type { PlanState } from "../lib/types";
 import { CheckIcon, CloseIcon, DownloadIcon, LinkIcon } from "./icons";
 
 interface SeedDialogProps {
   state: PlanState;
-  onLoad: (state: PlanState) => void;
+  audit: AuditOverride | null;
+  onLoad: (state: PlanState, audit: AuditOverride | null) => void;
   onSaveFile: () => void;
   onClose: () => void;
 }
 
-export function SeedDialog({ state, onLoad, onSaveFile, onClose }: SeedDialogProps) {
-  const seed = useMemo(() => encodeSeed(state), [state]);
+export function SeedDialog({ state, audit, onLoad, onSaveFile, onClose }: SeedDialogProps) {
+  const seed = useMemo(() => encodeSeed(state, audit), [state, audit]);
   const [copied, setCopied] = useState(false);
   const [loadText, setLoadText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -57,8 +59,12 @@ export function SeedDialog({ state, onLoad, onSaveFile, onClose }: SeedDialogPro
       return;
     }
     setError(null);
-    onLoad(result.state);
-    onClose();
+    try {
+      onLoad(result.state, result.audit);
+      onClose();
+    } catch {
+      setError("The APAS data in that plan could not be applied. Nothing was changed.");
+    }
   };
 
   return (
@@ -77,8 +83,9 @@ export function SeedDialog({ state, onLoad, onSaveFile, onClose }: SeedDialogPro
             </span>
             <h2 id="seed-title">Seed code</h2>
             <p className="picker-desc">
-              A seed code holds your whole editable plan — course choices, terms, inputs and extra courses — as plain
-              text. Paste it back later or on another device. You can also save a readable <code>.json</code> file.
+              A seed code holds your whole editable plan — course choices, terms, inputs, extra courses and any
+              uploaded APAS major/minor data — as plain text, compressed into emojis with ha.mr. Paste it back later
+              or on another device. Older GF1 seed codes and readable <code>.json</code> files also load.
             </p>
           </div>
           <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="Close seed code dialog">
@@ -118,8 +125,8 @@ export function SeedDialog({ state, onLoad, onSaveFile, onClose }: SeedDialogPro
               if (error) setError(null);
             }}
             rows={4}
-            placeholder="Paste a GF1.… seed code or the text of a saved gradflow-plan.json here"
-            aria-label="Seed code or plan JSON to load"
+            placeholder="Paste a GF2.… emoji seed code, a GF1.… seed code, or the text of a saved gradflow-plan.json here"
+            aria-label="Seed code, emoji seed code, or plan JSON to load"
             spellCheck={false}
           />
           {error && (

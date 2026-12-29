@@ -1,5 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  availabilityCompactText,
+  availabilitySourceText,
+  availabilityStatusText,
+  availabilitySummaryText,
+  scheduleBuilderTermUrl,
+} from "../lib/availability";
+import {
+  availabilityScopeForTerm,
+  courseMatchesQuery,
+  matchesAvailabilityFilter,
+  matchesDeliveryFilter,
+  matchesDiscipline,
+  matchesLevel,
+  sortCourses,
+} from "../lib/courseFilters";
+import {
+  DEFAULT_COURSE_FILTER_PREFS,
+  fitCourseFilterPrefs,
+  loadCourseFilterPrefs,
+  saveCourseFilterPrefs,
+} from "../lib/courseFilterPrefs";
+import type { CourseFilterPrefs } from "../lib/courseFilterPrefs";
+import {
   AUDIT,
   REQUIREMENT_BY_ID,
   SECTION_META,
@@ -9,12 +32,14 @@ import {
   slotAllowedCodes,
   subjectOf,
 } from "../lib/curriculum";
+import { placeBankCourse } from "../lib/bank";
 import { planReducer } from "../lib/state";
-import { termLabel } from "../lib/terms";
+import { isTermId, termLabel } from "../lib/terms";
 import type { PlanIssue, PlanState, PickerTarget } from "../lib/types";
 import type { RequirementResult } from "../lib/coverage";
 import type { PlanEvaluation } from "../lib/validate";
 import { evaluatePlan, issueShortLabel } from "../lib/validate";
+import { CourseFilterBar } from "./CourseFilterBar";
 import { CloseIcon, SearchIcon } from "./icons";
 
 interface CoursePickerProps {
@@ -42,6 +67,11 @@ interface Row {
 }
 
 const EXTRA_RESULT_LIMIT = 80;
+
+function placementTermLabel(term: string): string {
+  if (term === "TRANSFER") return "Transfer & AP";
+  return isTermId(term) ? termLabel(term) : term;
+}
 
 function issueChip(issue: PlanIssue): { text: string; detail: string } {
   let text: string = issueShortLabel(issue.kind);
@@ -78,14 +108,14 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
     target.kind === "slot" && slotDef
       ? `${SECTION_META[slotDef.section].label} · ${slotDef.boxLabel}`
       : target.kind === "extra"
-        ? `Extra course · ${termLabel(term!)}`
+        ? `Add course · ${termLabel(term!)}`
         : "Future class bank";
   const description =
     target.kind === "slot"
       ? reqDef?.description ?? ""
       : target.kind === "bank"
         ? "Search the full UMD catalog export. Add classes to the bank, then drag them into a future term or auto-place them."
-        : "Search the full UMD catalog export. Extra courses are counted by the same requirement checker as template boxes.";
+        : "Search the full UMD catalog export. If an open requirement box accepts the course, it is placed in that box; otherwise it is added as an extra course.";
   const note = slotDef?.note;
 
   const baseOptions = useMemo(() => {
@@ -97,19 +127,34 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
     return Object.keys(AUDIT.catalog).sort();
   }, [target.kind, slotDef]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let list = baseOptions;
-    if (q) {
-      const tokens = q.split(/\s+/).filter(Boolean);
-      list = baseOptions.filter((code) => {
-        const info = courseInfo(code);
-        const haystack = `${code} ${info.title} ${info.offered}`.toLowerCase();
-        return tokens.every((t) => haystack.includes(t));
-      });
-    }
-    return target.kind === "slot" ? list : list.slice(0, EXTRA_RESULT_LIMIT);
-  }, [baseOptions, query, target.kind]);
+  const scope = useMemo(() => availabilityScopeForTerm(term), [term]);
+  const [filters, setFilters] = useState<CourseFilterPrefs>(() =>
+    fitCourseFilterPrefs(loadCourseFilterPrefs(), baseOptions, scope),
+  );
+  const {
+    discipline,
+    level,
+    delivery,
+    availability: availabilityFilter,
+    sort,
+  } = filters;
+
+  const matching = useMemo(() => {
+    const list = baseOptions.filter(
+      (code) =>
+        courseMatchesQuery(code, query) &&
+        matchesDiscipline(code, discipline) &&
+        matchesLevel(code, level) &&
+        matchesDeliveryFilter(code, delivery, scope) &&
+        matchesAvailabilityFilter(code, availabilityFilter, scope),
+    );
+    return sortCourses(list, sort, scope);
+  }, [baseOptions, query, discipline, level, delivery, availabilityFilter, sort, scope]);
+
+  const filtered = useMemo(
+    () => (target.kind === "slot" ? matching : matching.slice(0, EXTRA_RESULT_LIMIT)),
+    [matching, target.kind],
+  );
 
   const currentUnmet = useMemo(() => new Set(evaluation.unmet.map((r) => r.def.id)), [evaluation.unmet]);
 
@@ -125,16 +170,21 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
       const inBank = target.kind === "bank" && state.bank.includes(code);
 
       let nextState = state;
+      let outcome: ReturnType<typeof placeBankCourse> | null = null;
       if (target.kind === "slot") nextState = planReducer(state, { type: "fillSlot", slotId: target.slotId, code });
-      else if (target.kind === "extra") nextState = planReducer(state, { type: "addExtra", code, term: target.term });
-      else nextState = planReducer(state, { type: "addToBank", code });
+      else if (target.kind === "extra") {
+        outcome = placeBankCourse(state, code, target.term);
+        nextState = outcome.state;
+      } else nextState = planReducer(state, { type: "addToBank", code });
 
       const nextEval = evaluatePlan(nextState);
       const uid =
         target.kind === "slot"
           ? `slot:${target.slotId}`
           : target.kind === "extra"
-            ? `extra:${nextState.extras[nextState.extras.length - 1]?.id ?? ""}`
+            ? outcome?.placed && outcome.kind === "slot" && outcome.slotId
+              ? `slot:${outcome.slotId}`
+              : `extra:${nextState.extras[nextState.extras.length - 1]?.id ?? ""}`
             : null;
       const chips =
         target.kind === "bank"
@@ -172,26 +222,47 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
   }, []);
 
   useEffect(() => {
+    setFilters(fitCourseFilterPrefs(loadCourseFilterPrefs(), baseOptions, scope));
+  }, [target, baseOptions, scope]);
+
+  const updateFilters = (patch: Partial<CourseFilterPrefs>) => {
+    setFilters((current) => {
+      const next = { ...current, ...patch };
+      saveCourseFilterPrefs(next);
+      return next;
+    });
+  };
+
+  const resetFilters = () => {
+    const next = { ...DEFAULT_COURSE_FILTER_PREFS };
+    setFilters(next);
+    saveCourseFilterPrefs(next);
+  };
+
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const doc = modalRef.current?.ownerDocument ?? document;
+    const win = doc.defaultView ?? window;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    win.addEventListener("keydown", onKey);
+    const prev = doc.body.style.overflow;
+    doc.body.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
+      win.removeEventListener("keydown", onKey);
+      doc.body.style.overflow = prev;
     };
   }, [onClose]);
 
-        const truncated =
-        target.kind !== "slot" && baseOptions.length > filtered.length && filtered.length === EXTRA_RESULT_LIMIT;
+  const truncated = target.kind !== "slot" && matching.length > EXTRA_RESULT_LIMIT;
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose} role="presentation">
+    <div ref={modalRef} className="modal-backdrop" onMouseDown={onClose} role="presentation">
       <div
         className="modal picker-modal"
         role="dialog"
@@ -214,6 +285,19 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
                   : "Add a course"}
             </h2>
             <p className="picker-desc">{description}</p>
+            {availabilitySourceText() && <p className="picker-sb-source">{availabilitySourceText()}</p>}
+            {term && scheduleBuilderTermUrl(term) && (
+              <p className="picker-sb-check">
+                <a
+                  className="sb-check-link"
+                  href={scheduleBuilderTermUrl(term)!}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Check {termLabel(term)} in ScheduleBuilder ↗
+                </a>
+              </p>
+            )}
             {note && <p className="picker-note">{note}</p>}
           </div>
           <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="Close course picker">
@@ -244,10 +328,27 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
           )}
         </div>
 
+        <CourseFilterBar
+          baseCodes={baseOptions}
+          discipline={discipline}
+          onDiscipline={(value) => updateFilters({ discipline: value })}
+          level={level}
+          onLevel={(value) => updateFilters({ level: value })}
+          delivery={delivery}
+          onDelivery={(value) => updateFilters({ delivery: value })}
+          availability={availabilityFilter}
+          onAvailability={(value) => updateFilters({ availability: value })}
+          sort={sort}
+          onSort={(value) => updateFilters({ sort: value })}
+          scope={scope}
+          onReset={resetFilters}
+        />
+
         <div className="picker-count" aria-live="polite">
           {truncated ? (
             <>
-              Showing the first {filtered.length} of {baseOptions.length} courses — type to narrow the list.
+              Showing {filtered.length} of {matching.length} matching course{matching.length === 1 ? "" : "s"} — narrow
+              the list or reset filters.
             </>
           ) : (
             <>
@@ -261,12 +362,16 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
         <div className="picker-list" ref={listRef}>
           {rows.length === 0 && (
             <p className="picker-empty">
-              No courses match “{query.trim()}”. Try another code, subject or title.
+              No courses match{query.trim() ? ` “${query.trim()}”` : ""}. Try another code, title, discipline,
+              level, delivery or availability.
             </p>
           )}
           {rows.map((row) => {
             const creditText = row.credits === null ? "cr —" : `${row.credits} cr`;
             const shownTags = row.tags.slice(0, 3);
+            const exactAvailability = term ? availabilityStatusText(row.code, term) : null;
+            const sbDetail = exactAvailability ? null : availabilityCompactText(row.code);
+            const sbSummary = availabilitySummaryText(row.code);
             return (
               <button
                 key={row.code}
@@ -280,16 +385,21 @@ export function CoursePicker({ target, state, evaluation, onSelect, onClose }: C
                 <span className="picker-code">{row.code}</span>
                 <span className="picker-main">
                   <span className="picker-title">{row.title}</span>
-                  <span className="picker-meta">
-                    {creditText} · {row.offered}
+                  <span className="picker-meta" title={sbSummary ?? undefined}>
+                    {creditText} · {exactAvailability ?? row.offered}
                   </span>
+                  {sbDetail && (
+                    <span className="picker-sb" title={sbSummary ?? undefined}>
+                      {sbDetail}
+                    </span>
+                  )}
                   <span className="picker-tags">
                     {row.isCurrent && <span className="tag tag-current">Current choice</span>}
                     {row.taken && <span className="tag tag-muted">Already completed</span>}
                     {row.inBank && <span className="tag tag-muted">Already in bank</span>}
                     {row.placedElsewhere.length > 0 && (
                       <span className="tag tag-muted">
-                        Already in plan · {termLabel(row.placedElsewhere[0].term)}
+                        Already in plan · {placementTermLabel(row.placedElsewhere[0].term)}
                       </span>
                     )}
                     {shownTags.map((t) => (

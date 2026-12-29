@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { DragEvent } from "react";
+import { createPortal } from "react-dom";
 import { ApasImportDialog } from "./components/ApasImportDialog";
 import { Board } from "./components/Board";
 import { CoursePicker } from "./components/CoursePicker";
 import { Header } from "./components/Header";
 import { PlanInputsPanel } from "./components/PlanInputs";
 import { RequirementsBank } from "./components/RequirementsBank";
+import type { BankMode } from "./components/RequirementsBank";
+import { SamplePlanFlowChart } from "./components/SamplePlanFlowChart";
 import { SamplePlansDialog } from "./components/SamplePlansDialog";
 import { SeedDialog } from "./components/SeedDialog";
 import { SummaryPanel } from "./components/SummaryPanel";
@@ -18,9 +21,11 @@ import {
   saveStoredAudit,
 } from "./lib/auditStore";
 import type { AuditOverride } from "./lib/auditStore";
+import { availabilitySourceText } from "./lib/availability";
 import {
   AUDIT,
   SLOT_BY_ID,
+  SLOT_DEFS,
   activeProgramName,
   activeSamplePlan,
   courseInfo,
@@ -31,6 +36,8 @@ import {
 import {
   autoPlaceBank,
   placeBankCourse,
+  placeRequirementBox,
+  rearrangePlan,
   smartFillRequirements,
   unscheduleExtraToBank,
   unscheduleSlotToBank,
@@ -38,22 +45,73 @@ import {
 import type { AutoPlaceResult } from "./lib/bank";
 import { dragFillsLabels } from "./lib/dragTargets";
 import { UMD_SAMPLE_PLANS_SOURCE } from "./lib/samplePlans";
+import type { UmdSamplePlan } from "./lib/samplePlans";
 import { decodePlan, exportPlanFile, toStorageJson } from "./lib/serialize";
-import { createDefaultState, planReducer, scheduledFutureCount } from "./lib/state";
+import { createDefaultState, emptyRequirementPlan, planReducer, scheduledFutureCount } from "./lib/state";
 import { termLabel } from "./lib/terms";
 import type { DragPayload, PickerTarget, PlanState } from "./lib/types";
 import { evaluatePlan } from "./lib/validate";
 
 const PLAN_STORAGE_KEY = "gradflow-plan-v1";
 const THEME_STORAGE_KEY = "gradflow-theme";
+const BANK_MODE_STORAGE_KEY = "gradflow-bank-mode";
+
+function loadBankMode(): "side" | "bottom" {
+  try {
+    const saved = localStorage.getItem(BANK_MODE_STORAGE_KEY);
+    if (saved === "side" || saved === "bottom") return saved;
+  } catch {
+    // ignore
+  }
+  return "side";
+}
+
+/** Copy the app's stylesheets, theme and base body classes into the popup document. */
+function prepareBankPopupDocument(popup: Window): HTMLElement {
+  const doc = popup.document;
+  doc.open();
+  doc.write(
+    '<!doctype html><html lang="en" class="bank-popup-html"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>GradFlow requirements bank</title></head><body class="bank-popup-body"></body></html>',
+  );
+  doc.close();
+  doc.documentElement.dataset.theme = document.documentElement.dataset.theme || "light";
+  for (const node of Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))) {
+    if (node.tagName === "LINK") {
+      const source = node as HTMLLinkElement;
+      const link = doc.createElement("link");
+      link.rel = "stylesheet";
+      link.href = source.href;
+      doc.head.appendChild(link);
+    } else {
+      doc.head.appendChild(node.cloneNode(true));
+    }
+  }
+  const root = doc.createElement("div");
+  root.className = "bank-popup-root";
+  doc.body.appendChild(root);
+  return root;
+}
 
 type Theme = "light" | "dark";
+
+function auditProgramText(override: AuditOverride | null): string {
+  if (!override) return "bundled Computer Engineering + Arts in Media Minor";
+  if (override.generic) {
+    return override.generic.minorProgram
+      ? `${override.generic.program} + ${override.generic.minorProgram}`
+      : override.generic.program;
+  }
+  const programs = override.sources.map((s) => s.report.program).filter(Boolean);
+  return programs.length > 0 ? programs.join(" + ") : "bundled Computer Engineering + Arts in Media Minor";
+}
 
 function loadInitialPlan(): PlanState {
   try {
     const raw = localStorage.getItem(PLAN_STORAGE_KEY);
     if (raw) {
-      const result = decodePlan(raw);
+      // A stored APAS override is restored before this runs; decode unknown
+      // layouts against the active curriculum rather than the bundled one.
+      const result = decodePlan(raw, SLOT_DEFS);
       if (result.ok) return result.state;
     }
   } catch {
@@ -88,9 +146,15 @@ export default function App() {
   }));
   const [state, dispatch] = useReducer(planReducer, undefined, loadInitialPlan);
   const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [bankMode, setBankMode] = useState<BankMode>(loadBankMode);
+  const [bankPopupRoot, setBankPopupRoot] = useState<HTMLElement | null>(null);
+  const bankPopupRef = useRef<Window | null>(null);
+  const bankPopupRootRef = useRef<HTMLElement | null>(null);
+  const lastDockedBankModeRef = useRef<"side" | "bottom">(bankMode === "bottom" ? "bottom" : "side");
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [seedOpen, setSeedOpen] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false);
+  const [samplePlanView, setSamplePlanView] = useState<UmdSamplePlan | null>(null);
   const [apasOpen, setApasOpen] = useState(false);
   const [focusUid, setFocusUid] = useState<string | null>(null);
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
@@ -116,6 +180,14 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    const popup = bankPopupRef.current;
+    if (popup && !popup.closed) {
+      try {
+        popup.document.documentElement.dataset.theme = theme;
+      } catch {
+        // popup was closed
+      }
+    }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -124,8 +196,32 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    if (bankMode === "popout") return;
+    try {
+      localStorage.setItem(BANK_MODE_STORAGE_KEY, bankMode);
+    } catch {
+      // ignore
+    }
+  }, [bankMode]);
+
+  useEffect(() => {
+    const closePopup = () => {
+      const popup = bankPopupRef.current;
+      if (popup && !popup.closed) {
+        try {
+          popup.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener("pagehide", closePopup);
     return () => {
+      window.removeEventListener("pagehide", closePopup);
       if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+      closePopup();
+      bankPopupRef.current = null;
+      bankPopupRootRef.current = null;
     };
   }, []);
 
@@ -137,13 +233,137 @@ export default function App() {
 
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
+  const activateAudit = useCallback((override: AuditOverride | null) => {
+    if (override) {
+      applyAuditOverride(override);
+      saveStoredAudit(override);
+    } else {
+      clearStoredAudit();
+      restoreBundledAudit();
+    }
+    setAudit((prev) => ({ override, version: prev.version + 1 }));
+  }, []);
+
+  const openBankPopup = useCallback((): Window | null => {
+    const existing = bankPopupRef.current;
+    if (existing && !existing.closed && bankPopupRootRef.current) {
+      existing.focus();
+      return existing;
+    }
+    const width = 600;
+    const height = Math.min(820, Math.max(460, (window.outerHeight || window.innerHeight) - 100));
+    // Keep the popup near the main window, including windows on another monitor with negative coordinates.
+    const left = Math.round((window.screenX ?? 0) + Math.max(0, (window.outerWidth || window.innerWidth) - width - 32));
+    const top = Math.round((window.screenY ?? 0) + 64);
+    const popup = window.open(
+      "",
+      "gradflow-requirements-bank",
+      `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
+    );
+    if (!popup) return null;
+    try {
+      const root = prepareBankPopupDocument(popup);
+      bankPopupRef.current = popup;
+      bankPopupRootRef.current = root;
+      setBankPopupRoot(root);
+      popup.focus();
+      return popup;
+    } catch {
+      try {
+        popup.close();
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+  }, []);
+
+  const closeBankPopup = useCallback(() => {
+    const popup = bankPopupRef.current;
+    bankPopupRef.current = null;
+    bankPopupRootRef.current = null;
+    setBankPopupRoot(null);
+    if (popup && !popup.closed) {
+      try {
+        popup.close();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const handleBankModeChange = useCallback(
+    (nextMode: BankMode) => {
+      if (nextMode === bankMode) return;
+      if (nextMode === "popout") {
+        const popup = openBankPopup();
+        if (!popup) {
+          showToast("Allow pop-ups for this site to open the requirements bank in a separate window.", "error");
+          return;
+        }
+        lastDockedBankModeRef.current = bankMode === "bottom" ? "bottom" : "side";
+        setBankMode("popout");
+        return;
+      }
+      lastDockedBankModeRef.current = nextMode;
+      if (bankMode === "popout") closeBankPopup();
+      setBankMode(nextMode);
+    },
+    [bankMode, closeBankPopup, openBankPopup, showToast],
+  );
+
+  // If the separate bank window is closed directly, dock the bank again.
+  useEffect(() => {
+    if (bankMode !== "popout") return;
+    const popup = bankPopupRef.current;
+    if (!popup) return;
+    const timer = window.setInterval(() => {
+      if (bankPopupRef.current !== popup) return;
+      let alive = !popup.closed;
+      if (alive) {
+        const root = bankPopupRootRef.current;
+        try {
+          // A reload or navigation inside the popup replaces its document and drops the portal root.
+          alive = Boolean(root && root.isConnected && root.ownerDocument === popup.document);
+        } catch {
+          alive = false;
+        }
+      }
+      if (alive) return;
+      bankPopupRef.current = null;
+      bankPopupRootRef.current = null;
+      setBankPopupRoot(null);
+      if (!popup.closed) {
+        try {
+          popup.close();
+        } catch {
+          // ignore
+        }
+      }
+      setBankMode(lastDockedBankModeRef.current);
+      showToast("Requirements bank window closed. The bank is docked again.");
+    }, 350);
+    return () => window.clearInterval(timer);
+  }, [bankMode, showToast]);
+
+  // The bank is not shown in the sample-plan view; close its separate window there.
+  useEffect(() => {
+    if (!samplePlanView || bankMode !== "popout") return;
+    closeBankPopup();
+    setBankMode(lastDockedBankModeRef.current);
+  }, [samplePlanView, bankMode, closeBankPopup]);
+
   const handleDragStart = useCallback(
-    (event: DragEvent<HTMLDivElement>, payload: DragPayload) => {
+    (event: DragEvent<HTMLElement>, payload: DragPayload) => {
       setDragPayload(payload);
       event.dataTransfer.effectAllowed = payload.kind === "bank" ? "copyMove" : "move";
       event.dataTransfer.setData(
         "text/plain",
-        payload.kind === "bank" ? `bank:${payload.code}` : `${payload.kind}:${payload.id}`,
+        payload.kind === "bank"
+          ? `bank:${payload.code}`
+          : payload.kind === "requirement"
+            ? `requirement:${payload.requirementId}`
+            : `${payload.kind}:${payload.id}`,
       );
 
       // Make the drag preview carry the course and its requirement, so the
@@ -154,23 +374,30 @@ export default function App() {
         code = payload.code;
       } else if (payload.kind === "slot") {
         code = state.slots[payload.id]?.course ?? "";
-      } else {
+      } else if (payload.kind === "extra") {
         code = state.extras.find((e) => e.id === payload.id)?.code ?? "";
       }
-      if (code && typeof event.dataTransfer.setDragImage === "function") {
+      if ((code || payload.kind === "requirement") && typeof event.dataTransfer.setDragImage === "function") {
         try {
-          const info = courseInfo(code);
           const ghost = document.createElement("div");
           ghost.className = "drag-ghost";
           const head = document.createElement("div");
           head.className = "drag-ghost-head";
-          head.textContent = `${code} · ${info.credits === null ? "cr ?" : `${creditsOf(code)} cr`}`;
           const title = document.createElement("div");
           title.className = "drag-ghost-title";
-          title.textContent = info.title;
           const req = document.createElement("div");
-          req.className = `drag-ghost-req${requirementLabel ? "" : " is-extra"}`;
-          req.textContent = requirementLabel ? `Requirement: ${requirementLabel}` : "Additional course";
+          if (payload.kind === "requirement") {
+            head.textContent = "Requirement box";
+            title.textContent = requirementLabel || "Requirement";
+            req.className = "drag-ghost-req";
+            req.textContent = "Drop in a term to place an empty box";
+          } else {
+            const info = courseInfo(code);
+            head.textContent = `${code} · ${info.credits === null ? "cr ?" : `${creditsOf(code)} cr`}`;
+            title.textContent = info.title;
+            req.className = `drag-ghost-req${requirementLabel ? "" : " is-extra"}`;
+            req.textContent = requirementLabel ? `Requirement: ${requirementLabel}` : "Additional course";
+          }
           ghost.append(head, title, req);
           document.body.appendChild(ghost);
           window.setTimeout(() => ghost.remove(), 200);
@@ -187,7 +414,7 @@ export default function App() {
 
   const handleSave = useCallback(() => {
     try {
-      const blob = new Blob([exportPlanFile(state)], { type: "application/json" });
+      const blob = new Blob([exportPlanFile(state, audit.override)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -200,7 +427,7 @@ export default function App() {
     } catch {
       showToast("Could not download the plan file in this browser.", "error");
     }
-  }, [state, showToast]);
+  }, [state, audit.override, showToast]);
 
   const handleImportFile = useCallback(
     async (file: File) => {
@@ -211,15 +438,17 @@ export default function App() {
           showToast(`${file.name}: ${result.error}`, "error");
           return;
         }
+        activateAudit(result.audit);
         dispatch({ type: "loadState", state: result.state });
+        setSamplePlanView(null);
         setFocusUid(null);
         setAutoResult(null);
-        showToast(`Loaded plan from ${file.name}`);
+        showToast(`Loaded plan from ${file.name} · ${auditProgramText(result.audit)}`);
       } catch {
         showToast(`Could not read ${file.name}.`, "error");
       }
     },
-    [showToast],
+    [activateAudit, showToast],
   );
 
   const handlePickerSelect = (code: string) => {
@@ -230,8 +459,18 @@ export default function App() {
       dispatch({ type: "fillSlot", slotId: pickerTarget.slotId, code });
       showToast(`${code} (${creditsOf(code)} cr) placed in ${slot?.boxLabel ?? "the box"}`);
     } else if (pickerTarget.kind === "extra") {
-      dispatch({ type: "addExtra", code, term: pickerTarget.term });
-      showToast(`${code} added to ${termLabel(pickerTarget.term)}`);
+      const outcome = placeBankCourse(state, code, pickerTarget.term);
+      if (!outcome.placed) {
+        showToast(`${code}: ${outcome.reason ?? "Could not place it."}`, "error");
+        setPickerTarget(null);
+        return;
+      }
+      dispatch({ type: "loadState", state: outcome.state });
+      showToast(
+        outcome.kind === "slot" && outcome.slotLabel
+          ? `${code} (${creditsOf(code)} cr) placed in ${outcome.slotLabel} · ${termLabel(pickerTarget.term)}`
+          : `${code} (${creditsOf(code)} cr) added to ${termLabel(pickerTarget.term)} as an extra course`,
+      );
     } else {
       dispatch({ type: "addToBank", code });
       showToast(`${code} added to the class bank`);
@@ -258,6 +497,21 @@ export default function App() {
               : " · Additional course"
         }`,
       );
+    },
+    [state, showToast],
+  );
+
+  const handleDropRequirement = useCallback(
+    (requirementId: string, term: string, preferredSlotId?: string, requirementLabel?: string) => {
+      const outcome = placeRequirementBox(state, requirementId, term, preferredSlotId);
+      setDragPayload(null);
+      if (!outcome.placed) {
+        showToast(outcome.reason ?? "Could not place the requirement box.", "error");
+        return;
+      }
+      setAutoResult(null);
+      dispatch({ type: "loadState", state: outcome.state });
+      showToast(`${requirementLabel ?? outcome.slotLabel ?? "Requirement"} empty box placed in ${termLabel(term)}`);
     },
     [state, showToast],
   );
@@ -342,6 +596,28 @@ export default function App() {
     [state, showToast],
   );
 
+  const handleRearrange = useCallback(() => {
+    const result = rearrangePlan(state);
+    setAutoResult(null);
+    setDragPayload(null);
+    if (!result.changed) {
+      showToast("Nothing could be rearranged");
+      return;
+    }
+    dispatch({ type: "loadState", state: result.state });
+    const parts: string[] = [];
+    if (result.reassigned > 0) {
+      parts.push(`assigned ${result.reassigned} class${result.reassigned === 1 ? "" : "es"} to requirements`);
+    }
+    if (result.moved > 0) {
+      parts.push(`moved ${result.moved} class${result.moved === 1 ? "" : "es"}`);
+    }
+    if (result.banked > 0) {
+      parts.push(`saved ${result.banked} cop${result.banked === 1 ? "y" : "ies"} to the bank`);
+    }
+    showToast(`Rearranged plan${parts.length > 0 ? ` · ${parts.join(" · ")}` : ""}`);
+  }, [state, showToast]);
+
   const handleDeleteFuture = useCallback(() => {
     const count = scheduledFutureCount(state);
     setFocusUid(null);
@@ -355,11 +631,14 @@ export default function App() {
     showToast(`Deleted ${count} future class${count === 1 ? "" : "es"}`);
   }, [state, showToast]);
 
-  const handleLoadSeed = (loaded: PlanState) => {
+  const handleLoadSeed = (loaded: PlanState, loadedAudit: AuditOverride | null) => {
+    activateAudit(loadedAudit);
     dispatch({ type: "loadState", state: loaded });
+    setSamplePlanView(null);
     setFocusUid(null);
     setAutoResult(null);
-    showToast("Plan loaded from seed code");
+    setDragPayload(null);
+    showToast(`Plan loaded from seed code · ${auditProgramText(loadedAudit)}`);
   };
 
   const auditSourceSummary = getAuditSourceSummary(audit.override);
@@ -370,30 +649,26 @@ export default function App() {
   });
 
   const handleApplyAudit = (override: AuditOverride) => {
-    saveStoredAudit(override);
     applyAuditOverride(override);
+    saveStoredAudit(override);
 
-    // Start from empty visible boxes for the applied curriculum (keeping the
-    // current inputs), then build a plan from the requirements. Sample plans
-    // are never loaded automatically; use the separate Sample plans view.
-    let base = planReducer(state, { type: "resetPlan" });
-    base = planReducer(base, { type: "unhideAllSlots" });
-    base = planReducer(base, { type: "deleteFutureCourses" });
-    const smart = smartFillRequirements(base);
-    dispatch({ type: "loadState", state: smart.state });
+    // Start from empty requirement boxes for the applied major/minor (keeping
+    // the current inputs). Loading APAS data never auto-fills courses into
+    // terms; sample plans stay in the separate Sample plans view.
+    dispatch({ type: "loadState", state: emptyRequirementPlan(state) });
     setAudit((prev) => ({ override, version: prev.version + 1 }));
+    setSamplePlanView(null);
     setApasOpen(false);
     setFocusUid(null);
-    setAutoResult(smart);
+    setAutoResult(null);
     setDragPayload(null);
 
-    const placed = smart.placements.length;
-    const openLeft = smart.unfilledRequirements?.length ?? 0;
     showToast(
-      `Applied APAS data${override.generic ? ` for ${override.generic.program}` : ""} · ${override.taken.length} taken courses · smart-filled ${placed} class${
-        placed === 1 ? "" : "es"
-      }${openLeft > 0 ? ` · ${openLeft} still open` : ""}`,
-      openLeft > 0 ? "error" : "info",
+      `Applied APAS data${
+        override.generic
+          ? ` for ${override.generic.program}${override.generic.minorProgram ? ` + ${override.generic.minorProgram}` : ""}`
+          : ""
+      } · ${override.taken.length} taken courses · requirement boxes left empty`,
     );
   };
 
@@ -403,6 +678,7 @@ export default function App() {
     restoreBundledAudit();
     if (curriculumSignature() !== previousSignature) dispatch({ type: "resetPlan" });
     setAudit((prev) => ({ override: null, version: prev.version + 1 }));
+    setSamplePlanView(null);
     setApasOpen(false);
     setFocusUid(null);
     setAutoResult(null);
@@ -421,7 +697,35 @@ export default function App() {
         onOpenSamplePlans={() => setSampleOpen(true)}
       />
 
-      <main className="app-main">
+      {samplePlanView ? (
+        <main className="app-main sample-view">
+          <SamplePlanFlowChart
+            key={samplePlanView.id}
+            plan={samplePlanView}
+            onBack={() => setSamplePlanView(null)}
+            onBrowse={() => setSampleOpen(true)}
+          />
+        </main>
+      ) : (
+        <div className={`workspace bank-mode-${bankMode}`}>
+          <RequirementsBank
+            state={state}
+            evaluation={evaluation}
+            dragging={dragPayload}
+            autoResult={autoResult}
+            mode={bankMode}
+            popupRoot={bankPopupRoot}
+            onModeChange={handleBankModeChange}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+            onOpenPicker={setPickerTarget}
+            onRemoveFromBank={handleRemoveFromBank}
+            onMoveToBank={handleMoveToBank}
+            onAutoPlace={handleAutoPlaceBank}
+            onSmartFill={handleSmartFill}
+            onDismissAutoResult={() => setAutoResult(null)}
+          />
+          <main className="app-main">
         <div className="top-grid">
           <PlanInputsPanel
             state={state}
@@ -459,27 +763,14 @@ export default function App() {
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
           onDropBankCourse={handleDropBankCourse}
-        />
-
-        <RequirementsBank
-          state={state}
-          evaluation={evaluation}
-          dragging={dragPayload}
-          autoResult={autoResult}
-          onDragStart={handleDragStart}
-          onDragEnd={handleDragEnd}
-          onOpenPicker={setPickerTarget}
-          onRemoveFromBank={handleRemoveFromBank}
-          onMoveToBank={handleMoveToBank}
-          onAutoPlace={handleAutoPlaceBank}
-          onSmartFill={handleSmartFill}
-          onDismissAutoResult={() => setAutoResult(null)}
+          onDropRequirement={handleDropRequirement}
+          onRearrange={handleRearrange}
         />
 
         <footer className="app-footer">
           <span>
-            GradFlow runs entirely in your browser with deterministic logic — APAS requirement pools, catalog
-            prerequisite/offering rules and credit arithmetic. No AI model is called.
+            GradFlow runs entirely in your browser with deterministic logic — APAS requirement pools, ScheduleBuilder
+            course availability, catalog prerequisite rules and credit arithmetic. No AI model is called.
           </span>
           <span className="footer-meta">
             {audit.override?.generic
@@ -487,7 +778,7 @@ export default function App() {
                   activeSamplePlan()
                     ? ` UMD Duluth sample plan: ${activeSamplePlan()!.title} (${UMD_SAMPLE_PLANS_SOURCE}).`
                     : ""
-                } Pools and requirement counts come from the upload; titles, credits and offering terms come from the bundled UMD catalog export (subjects missing from the export show as unknown).`
+                } Pools and requirement counts come from the upload; titles, credits and offering terms come from the bundled UMD catalog.`
               : audit.override
                 ? `APAS data loaded ${footerDate} from ${auditSourceSummary.uploaded.join(", ")}${
                     auditSourceSummary.keptBundled.length > 0
@@ -496,24 +787,40 @@ export default function App() {
                   }; course titles, credits and prerequisites from the bundled UMD catalog export.`
                 : `Data generated ${footerDate} from ${AUDIT.meta.sources.map((s) => s.file).join(", ")} via scripts/build-data.py.`}
           </span>
+          <span className="footer-meta footer-availability">{availabilitySourceText()}</span>
         </footer>
-      </main>
-
-      {pickerTarget && (
-        <CoursePicker
-          target={pickerTarget}
-          state={state}
-          evaluation={evaluation}
-          onSelect={handlePickerSelect}
-          onClose={() => setPickerTarget(null)}
-        />
+          </main>
+        </div>
       )}
 
-      {sampleOpen && <SamplePlansDialog onClose={() => setSampleOpen(false)} />}
+      {pickerTarget &&
+        (() => {
+          const picker = (
+            <CoursePicker
+              target={pickerTarget}
+              state={state}
+              evaluation={evaluation}
+              onSelect={handlePickerSelect}
+              onClose={() => setPickerTarget(null)}
+            />
+          );
+          return bankMode === "popout" && bankPopupRoot ? createPortal(picker, bankPopupRoot) : picker;
+        })()}
+
+      {sampleOpen && (
+        <SamplePlansDialog
+          onClose={() => setSampleOpen(false)}
+          onOpenFlowChart={(plan) => {
+            setSamplePlanView(plan);
+            setSampleOpen(false);
+          }}
+        />
+      )}
 
       {seedOpen && (
         <SeedDialog
           state={state}
+          audit={audit.override}
           onLoad={handleLoadSeed}
           onSaveFile={handleSave}
           onClose={() => setSeedOpen(false)}
@@ -534,6 +841,15 @@ export default function App() {
           {toast.message}
         </div>
       )}
+      {toast &&
+        bankMode === "popout" &&
+        bankPopupRoot &&
+        createPortal(
+          <div key={`popup-${toast.id}`} className={`toast toast-${toast.tone}`} role="status" aria-live="polite">
+            {toast.message}
+          </div>,
+          bankPopupRoot,
+        )}
     </div>
   );
 }

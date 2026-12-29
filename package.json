@@ -11,7 +11,8 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "data": "python3 scripts/build-data.py",
-    "sample-plans": "python3 scripts/build-sample-plans.py"
+    "sample-plans": "python3 scripts/build-sample-plans.py",
+    "availability": "python3 scripts/fetch-schedulebuilder.py"
   },
   "dependencies": {
     "pdfjs-dist": "^6.5.438",

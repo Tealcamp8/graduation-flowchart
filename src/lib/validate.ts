@@ -1,4 +1,5 @@
-import { AUDIT, SLOT_DEFS, creditsOf } from "./curriculum";
+import { availabilityFor } from "./availability";
+import { AUDIT, SLOT_DEFS, courseInfo, creditsOf } from "./curriculum";
 import { buildPlaced, computeAlsoTags, evaluateRequirements } from "./coverage";
 import type { AlsoTag, PlacedCourse, PlacedIndex, RequirementResult } from "./coverage";
 import { PREREQS } from "./prereqs";
@@ -127,6 +128,17 @@ export function offeringAllowsTerm(offered: string, term: string): boolean | nul
   return match.parity === "odd" ? odd : !odd;
 }
 
+/**
+ * True/false when the course runs in this term; null when nothing is known.
+ * Exact UMD ScheduleBuilder availability wins for published terms; other
+ * terms fall back to the catalog's typical offering pattern.
+ */
+export function courseAllowsTerm(code: string, term: string): boolean | null {
+  const exact = availabilityFor(code, term);
+  if (exact) return exact.offered;
+  return offeringAllowsTerm(courseInfo(code).offered, term);
+}
+
 function buildIssues(state: PlanState, placed: PlacedIndex): PlanIssue[] {
   const issues: PlanIssue[] = [];
   const { inputs } = state;
@@ -239,7 +251,19 @@ function buildIssues(state: PlanState, placed: PlacedIndex): PlanIssue[] {
     const info = AUDIT.catalog[course.code];
     if (!info || typeof info.credits !== "number") continue;
     const offered = info.offered.trim();
-    if (offeringAllowsTerm(offered, course.term) === false) {
+    const exact = availabilityFor(course.code, course.term);
+    if (exact) {
+      if (!exact.offered) {
+        issues.push({
+          id: `offering:${course.uid}`,
+          severity: "error",
+          kind: "offering",
+          term: course.term,
+          message: `${course.code} is placed in ${termLabel(course.term)}, but ScheduleBuilder does not list it for ${termLabel(course.term)}.`,
+          uids: [course.uid],
+        });
+      }
+    } else if (offeringAllowsTerm(offered, course.term) === false) {
       issues.push({
         id: `offering:${course.uid}`,
         severity: "error",

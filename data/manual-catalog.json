@@ -1,0 +1,188 @@
+{
+  "PHIL 3325": {
+    "title": "Environmental Ethics",
+    "credits": 4,
+    "offered": "Periodic Fall & Spring",
+    "desc": "Archived UMD catalog; no longer in the active course export."
+  },
+  "ARTH 2620": {
+    "title": "History of Photography",
+    "credits": 3,
+    "offered": "Every Spring",
+    "desc": "Archived UMD catalog; still listed in the Arts in Media minor pool."
+  },
+  "AMIN 4410": {
+    "title": "American Indian Philosophies",
+    "credits": 3,
+    "offered": "Fall Odd Year",
+    "desc": "Archived UMD catalog; still listed in the APAS Fine Arts pool."
+  },
+  "SPAN 3190": {
+    "title": "Spanish Language and Culture for Business - Study Abroad",
+    "credits": 6,
+    "offered": "Periodic Summer",
+    "desc": "Archived UMD catalog; still listed in the APAS Oral Communication pool."
+  },
+  "ILSA 3190": {
+    "title": "SPAN 3190 Spanish Language and Culture for Business - Study Abroad",
+    "credits": 6,
+    "offered": "Periodic Summer",
+    "desc": "Cross-listed ILSA equivalent of SPAN 3190 in the APAS Oral Communication pool."
+  },
+  "CD 4222": {
+    "title": "Machine Learning (cross-listed / consent)",
+    "credits": 3,
+    "offered": "Check catalog",
+    "desc": "Listed in the APAS EE elective category 2 pool; not found in the UMD catalog export."
+  },
+  "BIOL 3301": {
+    "title": "Patterning the Embryo",
+    "credits": 3,
+    "offered": "Periodic Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "BIOL 3763": {
+    "title": "The Biology of Gender",
+    "credits": 3,
+    "offered": "Periodic Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "BIOL 4402": {
+    "title": "Trees of Life",
+    "credits": 3,
+    "offered": "Periodic Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "BIOL 4512": {
+    "title": "Medical Microbiology Lab",
+    "credits": 2,
+    "offered": "Periodic Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "BIOL 4801": {
+    "title": "Microbial Ecology",
+    "credits": 3,
+    "offered": "Periodic Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "BIOL 4891": {
+    "title": "Animal Behavior",
+    "credits": 3,
+    "offered": "Periodic Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "BIOL 5402": {
+    "title": "Trees of Life",
+    "credits": 3,
+    "offered": "Periodic Spring",
+    "desc": "UMD Duluth graduate catalog course; missing from the active catalog export."
+  },
+  "ENGR 1210": {
+    "title": "Introduction to Engineering",
+    "credits": 2,
+    "offered": "Every Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "PSY 3020": {
+    "title": "Statistical Methods",
+    "credits": 4,
+    "offered": "Every Fall, Spring & Summer",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "MU 1013": {
+    "title": "Music (archived)",
+    "credits": 1,
+    "offered": "Check catalog",
+    "desc": "Listed in the APAS Fine Arts pool as a 1-credit music course; not in the active UMD catalog export."
+  },
+  "TRAN 1999A": {
+    "title": "Intro to Agriculture (Transfer)",
+    "credits": 3,
+    "offered": "Transfer credit",
+    "desc": "Transfer course shown in an APAS report; accepted as prior credit."
+  },
+  "WRIT 1999A": {
+    "title": "Language/Composition (AP)",
+    "credits": 3,
+    "offered": "AP credit",
+    "desc": "AP language/composition credit shown in an APAS report."
+  },
+  "ANTH 2001": {
+    "title": "Careers in Anthropology",
+    "credits": 2,
+    "offered": "Periodic Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "CE 3015": {
+    "title": "CAD & Engineering Drawing",
+    "credits": 4,
+    "offered": "Every Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "EES 2312": {
+    "title": "Petrology",
+    "credits": 4,
+    "offered": "Spring Even Year",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "ENED 3309": {
+    "title": "Outdoor Leadership",
+    "credits": 1,
+    "offered": "Periodic Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "ENED 4801": {
+    "title": "Senior Capstone",
+    "credits": 3,
+    "offered": "Every Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "ENGR 1222": {
+    "title": "Introduction to Solid Modeling",
+    "credits": 2,
+    "offered": "Every Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "MU 4201": {
+    "title": "Piano Literature",
+    "credits": 2,
+    "offered": "Fall Even Year",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "PETE 1001": {
+    "title": "Tch Fundamental Movement Skill",
+    "credits": 2,
+    "offered": "Every Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "PETE 1002": {
+    "title": "Tch Team Sports Activites",
+    "credits": 2,
+    "offered": "Every Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "PETE 3100": {
+    "title": "Curr Approaches in Phys Educ",
+    "credits": 3,
+    "offered": "Every Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "PSY 3021": {
+    "title": "Experimental Design",
+    "credits": 4,
+    "offered": "Every Fall & Spring",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "SOC 3156": {
+    "title": "Qualitative Methods",
+    "credits": 4,
+    "offered": "Every Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  },
+  "TH 4351": {
+    "title": "Portfolio Prep, Presentation",
+    "credits": 3,
+    "offered": "Every Fall",
+    "desc": "UMD Duluth catalog course; missing from the active catalog export."
+  }
+}

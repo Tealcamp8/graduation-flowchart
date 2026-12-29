@@ -107,5 +107,9 @@ export function buildBoardColumns(state: PlanState, placed: PlacedIndex): BoardC
 }
 
 export function hiddenSlotCount(state: PlanState): number {
-  return SLOT_DEFS.filter((def) => state.slots[def.id]?.hidden).length;
+  return SLOT_DEFS.filter((def) => {
+    const st = state.slots[def.id];
+    if (!st?.hidden) return false;
+    return !def.optional || st.origin === "picked";
+  }).length;
 }

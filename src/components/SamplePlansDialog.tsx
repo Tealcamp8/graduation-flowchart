@@ -6,6 +6,7 @@ import { CloseIcon, SearchIcon } from "./icons";
 
 interface SamplePlansDialogProps {
   onClose: () => void;
+  onOpenFlowChart: (plan: UmdSamplePlan) => void;
 }
 
 function seasonLabel(season: "fall" | "spring" | "summer"): string {
@@ -26,7 +27,7 @@ function defaultPlan(): UmdSamplePlan | null {
  * Read-only sample plan browser. It never changes the working plan; students
  * can look up official UMD Duluth sample schedules and return to their plan.
  */
-export function SamplePlansDialog({ onClose }: SamplePlansDialogProps) {
+export function SamplePlansDialog({ onClose, onOpenFlowChart }: SamplePlansDialogProps) {
   const initial = useMemo(defaultPlan, []);
   const [selectedId, setSelectedId] = useState(initial?.id ?? UMD_SAMPLE_PLANS[0]?.id ?? "");
   const [query, setQuery] = useState("");
@@ -80,8 +81,8 @@ export function SamplePlansDialog({ onClose }: SamplePlansDialogProps) {
             </span>
             <h2 id="sample-title">Sample plans</h2>
             <p className="picker-desc">
-              Browse official UMD Duluth sample schedules without changing your plan. Your working plan and
-              inputs stay as they are when you close this view.
+              Browse official UMD Duluth sample schedules without changing your plan. Open any plan as an
+              interactive flow-chart template, or preview its course list here.
             </p>
             {program && (
               <p className="sample-note">
@@ -149,15 +150,24 @@ export function SamplePlansDialog({ onClose }: SamplePlansDialogProps) {
                       {selected.totalCredits ? ` · ${selected.totalCredits} total credits` : ""}
                     </p>
                   </div>
-                  <a
-                    className="btn btn-small btn-ghost"
-                    href={selected.sheet}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={`Official sample plan sheet on ${UMD_SAMPLE_PLANS_SOURCE}`}
-                  >
-                    Official sheet
-                  </a>
+                  <div className="sample-preview-actions">
+                    <button
+                      type="button"
+                      className="btn btn-small btn-primary"
+                      onClick={() => onOpenFlowChart(selected)}
+                    >
+                      Open interactive template
+                    </button>
+                    <a
+                      className="btn btn-small btn-ghost"
+                      href={selected.sheet}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={`Official sample plan sheet on ${UMD_SAMPLE_PLANS_SOURCE}`}
+                    >
+                      Official sheet
+                    </a>
+                  </div>
                 </div>
                 <div className="sample-terms">
                   {selected.terms.map((term, index) => (
@@ -194,6 +204,7 @@ export function SamplePlansDialog({ onClose }: SamplePlansDialogProps) {
         <footer className="sample-foot">
           <span className="seed-hint">
             Sample plans are reference schedules from {UMD_SAMPLE_PLANS_SOURCE}. They do not change your plan.
+            Open a plan as an interactive template to move cards, add courses and test prerequisite arrows.
           </span>
           <button type="button" className="btn btn-primary" onClick={onClose}>
             Back to my plan

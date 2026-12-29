@@ -3,11 +3,14 @@ import {
   autoPlaceBank,
   bankSuggestions,
   placeBankCourse,
+  placeRequirementBox,
+  rearrangePlan,
   requirementLabelsFor,
   smartFillRequirements,
   unscheduleExtraToBank,
   unscheduleSlotToBank,
 } from "./bank";
+import { buildBoardColumns } from "./board";
 import { buildPlaced } from "./coverage";
 import { AUDIT, SLOT_BY_ID } from "./curriculum";
 import { createDefaultState, planReducer, scheduledFutureCount } from "./state";
@@ -69,6 +72,103 @@ describe("future class bank", () => {
     expect(placeBankCourse(state, "CS 2531", "SP2020").placed).toBe(false);
   });
 
+  test("placing a new course fills an open requirement box when one accepts it", () => {
+    const cleared = apply({ type: "clearSlot", slotId: "ethics" });
+    const outcome = placeBankCourse(cleared, "PHIL 3242", "F2028");
+    expect(outcome.placed).toBe(true);
+    expect(outcome.kind).toBe("slot");
+    expect(outcome.slotId).toBe("ethics");
+    expect(outcome.slotLabel).toBe("Ethics");
+    expect(outcome.state.slots.ethics).toMatchObject({ course: "PHIL 3242", term: "F2028" });
+    expect(outcome.state.extras).toEqual([]);
+  });
+
+  test("rearrange assigns an extra course to its matching open box and fixes the term", () => {
+    const state = apply(
+      { type: "clearSlot", slotId: "ethics" },
+      { type: "addExtra", code: "PHIL 3242", term: "F2028" },
+    );
+    const result = rearrangePlan(state);
+    expect(result.changed).toBe(true);
+    expect(result.reassigned).toBe(1);
+    expect(result.moved).toBeGreaterThan(0);
+    expect(result.state.extras).toEqual([]);
+    expect(result.state.slots.ethics.course).toBe("PHIL 3242");
+    expect(evaluatePlan(result.state).feasible).toBe(true);
+  });
+
+  test("rearrange moves an extra course out of an overloaded term", () => {
+    const state = apply(
+      { type: "setInputs", patch: { maxCredits: 16 } },
+      { type: "clearSlot", slotId: "ethics" },
+      { type: "addExtra", code: "CS 2531", term: "F2027" },
+    );
+    const before = evaluatePlan(state);
+    expect(before.errors.some((issue) => issue.kind === "credits")).toBe(true);
+    const result = rearrangePlan(state);
+    const after = evaluatePlan(result.state);
+    expect(after.errors).toEqual([]);
+    expect(result.state.extras.find((extra) => extra.code === "CS 2531")?.term).toBe("F2030");
+    expect(result.state.slots.ethics.course).toBeNull();
+  });
+
+  test("rearrange fixes a prerequisite order with a two-course swap when no single move works", () => {
+    const base = createDefaultState();
+    let state = planReducer(base, { type: "moveSlot", slotId: "core1-ee2111", term: "SP2029" });
+    state = planReducer(state, { type: "moveSlot", slotId: "core2-ee4305", term: "SP2028" });
+    expect(evaluatePlan(state).errors.some((issue) => issue.kind === "prereq")).toBe(true);
+    const result = rearrangePlan(state);
+    expect(result.moved).toBe(2);
+    expect(evaluatePlan(result.state).errors).toEqual([]);
+    expect(evaluatePlan(result.state).feasible).toBe(true);
+    expect(result.state.slots["core1-ee2111"].term).toBe("SP2028");
+    expect(result.state.slots["core2-ee3325"].term).toBe("SP2029");
+  });
+
+  test("rearrange saves duplicate and already-completed copies to the bank", () => {
+    const duplicate = apply(
+      { type: "setInputs", patch: { maxCredits: 30 } },
+      { type: "addExtra", code: "PHIL 3242", term: "F2027" },
+    );
+    const duplicateResult = rearrangePlan(duplicate);
+    expect(duplicateResult.banked).toBe(1);
+    expect(duplicateResult.state.bank).toContain("PHIL 3242");
+    expect(duplicateResult.state.extras).toEqual([]);
+    expect(
+      evaluatePlan(duplicateResult.state).errors.filter((issue) => issue.kind === "duplicate"),
+    ).toEqual([]);
+
+    const takenCode = AUDIT.taken[0].code;
+    const retake = apply(
+      { type: "setInputs", patch: { maxCredits: 30 } },
+      { type: "addExtra", code: takenCode, term: "F2027" },
+    );
+    const retakeResult = rearrangePlan(retake);
+    expect(retakeResult.banked).toBe(1);
+    expect(retakeResult.state.bank).toContain(takenCode);
+    expect(retakeResult.state.extras).toEqual([]);
+    expect(
+      evaluatePlan(retakeResult.state).errors.filter((issue) => issue.kind === "duplicate"),
+    ).toEqual([]);
+  });
+
+  test("rearrange leaves a tight feasible plan unchanged", () => {
+    const state = createDefaultState();
+    const result = rearrangePlan(state);
+    expect(result.changed).toBe(false);
+    expect(result.state).toBe(state);
+  });
+
+  test("rearrange compacts courses earlier when the credit limit allows it", () => {
+    const state = apply({ type: "setInputs", patch: { maxCredits: 30 } });
+    const before = evaluatePlan(state);
+    const result = rearrangePlan(state);
+    const after = evaluatePlan(result.state);
+    expect(after.feasible).toBe(true);
+    expect(after.plannedCredits).toBe(before.plannedCredits);
+    expect(after.lastPlannedTerm).not.toBe(before.lastPlannedTerm);
+  });
+
   test("auto-place fills an open box and restores the feasible plan", () => {
     const state = apply({ type: "bankSlot", slotId: "core1-ee2111" });
     const result = autoPlaceBank(state, ["EE 2111"]);
@@ -98,7 +198,11 @@ describe("future class bank", () => {
     const fullResult = autoPlaceBank(full, ["EE 3151"]);
     expect(fullResult.placements).toEqual([]);
     expect(fullResult.skipped).toEqual([
-      { code: "EE 3151", reason: "No room before Fall 2030 at 15 credits per term." },
+      {
+        code: "EE 3151",
+        reason:
+          "No room before Fall 2030 at 15 credits per term. Raise the credit limit, allow summer or move the target later.",
+      },
     ]);
     expect(fullResult.state.bank).toEqual(["EE 3151"]);
 
@@ -107,7 +211,15 @@ describe("future class bank", () => {
       { type: "addToBank", code: "EE 3151" },
     );
     expect(autoPlaceBank(earlyTarget, ["EE 3151"]).skipped[0].reason).toBe(
-      "Prerequisite or credit minimum is not met before Spring 2028.",
+      "Needs EE 2111 first. Add it in an earlier term or move the target later.",
+    );
+
+    const tinySummer = apply(
+      { type: "setInputs", patch: { maxCredits: 1, includeSummer: true } },
+      { type: "addToBank", code: "EE 3151" },
+    );
+    expect(autoPlaceBank(tinySummer, ["EE 3151"]).skipped[0].reason).toBe(
+      "No room before Fall 2030 at 1 credit per term. Raise the credit limit or move the target later.",
     );
   });
 
@@ -131,7 +243,11 @@ describe("future class bank", () => {
     const summerOff = autoPlaceBank(state, ["ART 1001"]);
     expect(summerOff.placements).toEqual([]);
     expect(summerOff.skipped).toEqual([
-      { code: "ART 1001", reason: "Only runs in summer, but summer classes are off." },
+      {
+        code: "ART 1001",
+        reason:
+          "Only runs in summer, but summer classes are off. Turn on summer classes or pick another course.",
+      },
     ]);
 
     const summerOn = planReducer(state, { type: "setInputs", patch: { includeSummer: true } });
@@ -176,7 +292,8 @@ describe("future class bank", () => {
     expect(summerOff.unfilledRequirements).toEqual([
       {
         slotLabel: "Writing & Information Literacy",
-        reason: "No room before Fall 2030 at 12 credits per term.",
+        reason:
+          "No room before Fall 2030 at 12 credits per term. Raise the credit limit, allow summer or move the target later.",
       },
     ]);
 
@@ -219,6 +336,28 @@ describe("future class bank", () => {
     expect(evaluatePlan(hiddenResult.state).feasible).toBe(true);
   });
 
+  test("smart fill keeps filling other gaps when one open box is blocked", () => {
+    const state = apply(
+      { type: "clearSlot", slotId: "ethics" },
+      { type: "addToBank", code: "CS 3111" },
+      { type: "addToBank", code: "PHIL 3222" },
+      { type: "addToBank", code: "PHIL 3242" },
+      { type: "addToBank", code: "PHIL 3325" },
+    );
+    const result = smartFillRequirements(state);
+    expect(result.placements.length).toBeGreaterThan(0);
+    expect(result.placements.every((placement) => placement.kind === "extra")).toBe(true);
+    expect(result.unfilledRequirements).toHaveLength(1);
+    expect(result.unfilledRequirements?.[0].slotLabel).toBe("Ethics");
+    expect(result.unfilledRequirements?.[0].reason).toContain("No unused course");
+    const met = new Map(
+      evaluatePlan(result.state).requirements.map((requirement) => [requirement.def.id, requirement.satisfied]),
+    );
+    expect(met.get("ethics")).toBe(false);
+    expect(met.get("humanities")).toBe(true);
+    expect(met.get("kdTotal")).toBe(true);
+  });
+
   test("delete future classes clears scheduled slots and extras but keeps bank, inputs and taken history", () => {
     const state = apply(
       { type: "setInputs", patch: { maxCredits: 18, includeSummer: true } },
@@ -237,6 +376,40 @@ describe("future class bank", () => {
     expect(cleared.inputs.includeSummer).toBe(true);
     expect(cleared.slots["le-oral"].hidden).toBe(true);
     expect(planReducer(cleared, { type: "deleteFutureCourses" })).toBe(cleared);
+  });
+
+  test("delete future classes removes empty boxes from the board, and dragging a requirement places a new empty box", () => {
+    const cleared = apply({ type: "deleteFutureCourses" });
+    const clearedEval = evaluatePlan(cleared);
+    expect(clearedEval.openBoxes).toBe(0);
+    expect(buildBoardColumns(cleared, clearedEval.placed).flatMap((col) => col.slots)).toEqual([]);
+
+    const fine = placeRequirementBox(cleared, "fineArts", "SP2028");
+    expect(fine.placed).toBe(true);
+    const fineEval = evaluatePlan(fine.state);
+    expect(fineEval.openBoxes).toBe(1);
+    expect(buildBoardColumns(fine.state, fineEval.placed).find((col) => col.id === "SP2028")?.slots.some(
+      (slot) => slot.requirementId === "fineArts",
+    )).toBe(true);
+    expect(fine.state.slots["free-finearts"]?.hidden).toBeFalsy();
+
+    const ethics = placeRequirementBox(cleared, "ethics", "F2028");
+    expect(ethics.placed).toBe(true);
+    expect(ethics.state.slots.ethics).toMatchObject({ course: null, term: "F2028" });
+    expect(ethics.state.slots.ethics.hidden).toBeFalsy();
+    expect(evaluatePlan(ethics.state).openBoxes).toBe(1);
+
+    // Dragging the requirement again moves its only empty box when all template boxes are visible.
+    const moved = placeRequirementBox(ethics.state, "ethics", "SP2029");
+    expect(moved.placed).toBe(true);
+    expect(moved.state.slots.ethics.term).toBe("SP2029");
+    expect(evaluatePlan(moved.state).openBoxes).toBe(1);
+
+    // Deleting future classes removes the manually placed empty boxes again.
+    const deleted = planReducer(ethics.state, { type: "deleteFutureCourses" });
+    expect(evaluatePlan(deleted).openBoxes).toBe(0);
+    expect(buildBoardColumns(deleted, buildPlaced(deleted)).flatMap((col) => col.slots)).toEqual([]);
+    expect(placeRequirementBox(cleared, "ethics", "SU2027").placed).toBe(false);
   });
 
   test("smart fill after deleting future classes rebuilds a feasible plan from the requirements", () => {
@@ -259,7 +432,8 @@ describe("future class bank", () => {
     ]);
     expect(ethics.unfilledRequirements).toEqual([]);
     expect(evaluatePlan(ethics.state).requirements.find((r) => r.def.id === "ethics")?.satisfied).toBe(true);
-    expect(evaluatePlan(ethics.state).openBoxes).toBe(30);
+    // Empty boxes from Delete future classes stay off the chart until filled.
+    expect(evaluatePlan(ethics.state).openBoxes).toBe(0);
 
     const unmetTotal = smartFillRequirements(cleared, [], ["humanities"]);
     expect(unmetTotal.placements).toHaveLength(1);
@@ -274,10 +448,18 @@ describe("future class bank", () => {
     expect(evaluatePlan(kd.state).requirements.find((r) => r.def.id === "kdTotal")?.satisfied).toBe(true);
   });
 
+  test("smart fill prioritizes a required prerequisite over other electives", () => {
+    const state = apply({ type: "clearSlot", slotId: "minor-exp-art3214" });
+    const result = smartFillRequirements(state);
+    expect(result.placements[0]?.code).toBe("ART 2040");
+    expect(result.placements[0]?.slotLabel).toBe("Experiential Elective");
+    expect(result.unfilledRequirements).toEqual([]);
+  });
+
   test("suggestions come from open boxes and skip taken, planned and banked courses", () => {
     const cleared = apply({ type: "clearSlot", slotId: "ethics" });
     const suggestions = bankSuggestions(cleared, buildPlaced(cleared));
-    expect(suggestions.map((s) => s.code)).toEqual(["CS 3111", "PHIL 3222", "PHIL 3242", "PHIL 3325"]);
+    expect(suggestions.map((s) => s.code)).toEqual(["CS 3111", "PHIL 3242", "PHIL 3222", "PHIL 3325"]);
     expect(suggestions.every((s) => s.slotLabels.includes(SLOT_BY_ID.ethics.boxLabel))).toBe(true);
 
     const banked = planReducer(cleared, { type: "addToBank", code: "PHIL 3222" });
