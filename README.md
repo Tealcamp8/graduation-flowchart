@@ -2,6 +2,8 @@
 
 Turn APAS degree audits into an interactive graduation plan flow chart.
 
+Live site: <https://tealcamp8.github.io/graduation-flowchart/>
+
 GradFlow is a small React + TypeScript web app. It shows each semester as a column, each course as a card inside its requirement box, and each prerequisite as an arrow. Every decision is made by plain deterministic rules (APAS course pools, UMD ScheduleBuilder availability, catalog typical offering text, credit arithmetic). **No AI model is used.**
 
 The bundled data set is the University of Minnesota Duluth **Computer Engineering BSCpE** plan with the **Arts in Media Minor** and UMD Liberal Education requirements. You can also upload or paste an APAS Audit Results report for **any major or minor** — for example **Biology BA - Life Sciences** or **Accounting BAcc - Pre-Major** — and GradFlow builds the flow chart from that report in the browser with empty requirement boxes that you fill yourself. Official [UMD Duluth sample plans](https://sampleplan.umn.edu/duluth-sample-plans) live in a separate **Sample plans** view and can open as an interactive flow-chart template without overwriting your working plan.
@@ -275,7 +277,9 @@ graduation-flowchart/
 │   ├── data/samplePlans.json   # Generated UMD Duluth sample plans (do not edit by hand)
 │   ├── data/schedulebuilder.json # Generated ScheduleBuilder availability snapshot (do not edit by hand)
 │   └── lib/                    # Logic modules and tests (logic, serialize, apasParser, auditStore, pdfLines, genericApas, samplePlans, availability, courseFilters, courseFilterPrefs, priorities, quality, bank, requirementBank, dragTargets, bankUi, haMr)
-└── .github/workflows/ci.yml    # bun install, bun test, bun run build
+└── .github/workflows/
+    ├── ci.yml                  # bun install, bun test, bun run build
+    └── pages.yml               # build, upload artifact, deploy to GitHub Pages
 ```
 
 ---
@@ -300,15 +304,15 @@ graduation-flowchart/
 
 ---
 
-## Publish on GitHub Pages
+## GitHub Pages
 
-`vite.config.ts` sets `base: "./"`, so the built files use relative paths.
+The live site is published at <https://tealcamp8.github.io/graduation-flowchart/> by `.github/workflows/pages.yml`.
 
-1. Run `bun run build`.
-2. Push the project to GitHub.
-3. Either enable **Settings → Pages → Deploy from a branch** with a `gh-pages`/`docs` branch that contains `dist/`, or add an Actions workflow that uploads `dist/` with `actions/upload-pages-artifact` and deploys it with `actions/deploy-pages`.
+`vite.config.ts` sets `base: "./"`, so the built files use relative paths and work under the project site path.
 
-The included CI workflow runs `bun test` and `bun run build` on pushes and pull requests.
+Every push to `main` runs `bun test` and `bun run build`, uploads `dist/` with `actions/upload-pages-artifact`, and deploys it with `actions/deploy-pages`. To deploy manually, use **Actions → Deploy to GitHub Pages → Run workflow** on GitHub.
+
+The separate CI workflow runs `bun test` and `bun run build` on pushes and pull requests.
 
 ---
 
